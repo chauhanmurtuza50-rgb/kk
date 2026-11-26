@@ -1,0 +1,12 @@
+{
+  "name": "kk-chicken-app",
+  "private": true,
+  "version": "1.0.0",
+  "description": "KK Chicken — fresh chicken storefront + admin panel (React 18 + Vite + TS + Tailwind + Supabase). Root manifest for the hosting platform: the application lives in kk-chicken/ and these scripts delegate to it.",
+  "scripts": {
+    "dev": "npm run dev --prefix kk-chicken",
+    "build": "bash scripts/build-root.sh",
+    "preview": "npm run preview --prefix kk-chicken -- --port 3000 --host 0.0.0.0",
+    "start": "npm run preview --prefix kk-chicken -- --port 3000 --host 0.0.0.0"
+  }
+}
