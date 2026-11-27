@@ -26,6 +26,16 @@ export const OWNER_ORDER_PAID_TEMPLATE = 'owner_order_paid'
 export const OWNER_TEMPLATE_LANGUAGE = 'en'
 export const WHATSAPP_TIMEOUT_MS = 10_000
 
+// WhatsApp-first workflow (M7): two NEW templates that need Meta approval.
+//  - owner_new_order      : sent by create-order the moment an order is placed
+//  - customer_order_status: sent by notify-order-status / admin-mark-paid when
+//                           the owner changes an order's status
+// Until both are approved in Meta Business Manager, sends are recorded as
+// 'failed' rows in notification_logs (retry-able) and the order flow keeps
+// working without them.
+export const OWNER_NEW_ORDER_TEMPLATE = 'owner_new_order'
+export const CUSTOMER_ORDER_STATUS_TEMPLATE = 'customer_order_status'
+
 export interface WhatsAppConfig {
   accessToken: string
   phoneNumberId: string
@@ -154,6 +164,146 @@ export function buildOwnerMessagePreview(data: OwnerNotificationData): string {
     `Total paid: ${formatRupees(data.totalPaid)}`,
     `Delivery: ${data.deliveryDate} · ${data.slotLabel}`,
     `Payment: ${data.razorpayPaymentId} — VERIFIED / PAID`,
+  ].join('\n')
+}
+
+// ---------------------------------------------------------------------------
+// M7 — owner NEW-ORDER notification (sent at create-order time, unpaid)
+// ---------------------------------------------------------------------------
+
+export interface OwnerNewOrderData {
+  orderNumber: string
+  customerName: string
+  /** 10-digit national number as stored in orders.customer_phone */
+  customerPhone: string
+  deliveryAddress: string
+  /** map pin stored at order time (create-order always persists it) */
+  customerLat: number | null
+  customerLng: number | null
+  items: { name: string; weightG: number }[]
+  subtotal: number
+  deliveryFee: number
+  total: number
+  deliveryDate: string
+  slotLabel: string
+}
+
+/** Public Google Maps link for the customer's delivery pin (no API key needed). */
+export function buildGoogleMapsLink(lat: number | null, lng: number | null, address: string): string {
+  if (typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng)) {
+    return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`
+  }
+  return `https://www.google.com/maps?q=${encodeURIComponent(address)}`
+}
+
+/**
+ * The 10 ordered body parameters of `owner_new_order` (Meta allows at most 10).
+ * Pure + deterministic so the exact message content is testable.
+ */
+export function buildOwnerNewOrderParams(data: OwnerNewOrderData): string[] {
+  const itemLines = data.items
+    .map((i) => `• ${i.name} — ${formatWeightForMessage(i.weightG)}`)
+    .join('\n')
+  return [
+    data.orderNumber,
+    data.customerName,
+    data.customerPhone,
+    data.deliveryAddress,
+    buildGoogleMapsLink(data.customerLat, data.customerLng, data.deliveryAddress),
+    itemLines,
+    formatRupees(data.subtotal),
+    formatRupees(data.deliveryFee),
+    formatRupees(data.total),
+    `${data.deliveryDate} · ${data.slotLabel}`,
+  ]
+}
+
+/** Human-readable preview of the same content (tests + documentation). */
+export function buildOwnerNewOrderPreview(data: OwnerNewOrderData): string {
+  return [
+    `NEW ORDER ${data.orderNumber} (awaiting payment)`,
+    ``,
+    `Customer: ${data.customerName} (${data.customerPhone})`,
+    `Address: ${data.deliveryAddress}`,
+    `Location: ${buildGoogleMapsLink(data.customerLat, data.customerLng, data.deliveryAddress)}`,
+    ``,
+    `Items:`,
+    ...data.items.map((i) => `• ${i.name} — ${formatWeightForMessage(i.weightG)}`),
+    ``,
+    `Subtotal: ${formatRupees(data.subtotal)}`,
+    `Delivery: ${formatRupees(data.deliveryFee)}`,
+    `Total payable: ${formatRupees(data.total)}`,
+    `Delivery: ${data.deliveryDate} · ${data.slotLabel}`,
+    ``,
+    `Contact the customer on WhatsApp, send your PhonePe QR with this exact amount, and verify the payment in PhonePe before marking it paid in the admin panel.`,
+  ].join('\n')
+}
+
+// ---------------------------------------------------------------------------
+// M7 — customer STATUS notification (business-initiated → template required)
+// ---------------------------------------------------------------------------
+
+/** Map an orders.status value to the human text sent to the customer. */
+export function customerStatusText(status: string): string | null {
+  switch (status) {
+    case 'paid':
+      return 'Payment received'
+    case 'confirmed':
+      return 'Confirmed'
+    case 'preparing':
+      return 'Preparing'
+    case 'out_for_delivery':
+      return 'Out for delivery'
+    case 'delivered':
+      return 'Delivered'
+    case 'cancelled':
+      return 'Cancelled'
+    default:
+      return null // pending_payment is not notifiable (owner acts first)
+  }
+}
+
+/**
+ * orders.customer_phone is stored as a 10-digit Indian national number
+ * (CHECK ^[6-9]\d{9}$). The Cloud API recipient must carry the country
+ * code — compose 91XXXXXXXXXX. Accepts an already-prefixed number too.
+ * Returns null for anything that is not a valid Indian mobile number.
+ */
+export function composeCustomerWhatsAppPhone(phone: string): string | null {
+  const digits = phone.replace(/\D/g, '')
+  if (/^[6-9]\d{9}$/.test(digits)) return `91${digits}`
+  if (/^91[6-9]\d{9}$/.test(digits)) return digits
+  return null
+}
+
+export interface CustomerStatusData {
+  customerName: string
+  orderNumber: string
+  statusText: string
+  deliveryDate: string
+  slotLabel: string
+  /** owner's WhatsApp number (digits, with country code) as the shop contact */
+  shopContact: string
+}
+
+/** The 5 ordered body parameters of `customer_order_status`. */
+export function buildCustomerStatusParams(data: CustomerStatusData): string[] {
+  return [
+    data.customerName,
+    data.orderNumber,
+    data.statusText,
+    `${data.deliveryDate} · ${data.slotLabel}`,
+    data.shopContact,
+  ]
+}
+
+/** Human-readable preview of the same content (tests + documentation). */
+export function buildCustomerStatusPreview(data: CustomerStatusData): string {
+  return [
+    `Hi ${data.customerName}, update on your KK Chicken order ${data.orderNumber}:`,
+    `Status: ${data.statusText}`,
+    `Delivery: ${data.deliveryDate} · ${data.slotLabel}`,
+    `Questions? WhatsApp us on +${data.shopContact}`,
   ].join('\n')
 }
 

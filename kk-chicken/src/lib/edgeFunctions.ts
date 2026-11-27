@@ -12,6 +12,7 @@ import type {
   CreateOrderRequest,
   CreateRazorpayOrderRequest,
   OrderReceipt,
+  PaymentStatusResponse,
   QuoteDeliveryRequest,
   QuoteDeliveryResponse,
   RazorpaySession,
@@ -104,6 +105,35 @@ function friendlyOrderError(raw: string | undefined): string {
     return 'Ordering is not ready yet — the shop origin still has to be configured.'
   }
   return 'Could not place the order — please try again in a moment.'
+}
+
+// ---------------------------------------------------------------------------
+// Manual PhonePe QR flow — payment-status polling.
+// The payment page calls this while the owner verifies the actual payment in
+// PhonePe and approves it in the admin panel. Requires the order UUID (only
+// the order's creator has it) + the exact customer phone; returns the minimal
+// verdict only. The Order ID is revealed solely after the paid flip.
+// ---------------------------------------------------------------------------
+
+export interface PaymentStatusResult {
+  status: PaymentStatusResponse | null
+  errorMessage: string | null
+}
+
+export async function checkPaymentStatus(
+  orderId: string,
+  customerPhone: string,
+): Promise<PaymentStatusResult> {
+  if (!isSupabaseConfigured) {
+    return { status: null, errorMessage: null } // demo mode — caller handles
+  }
+  const { data, error } = await supabase.functions.invoke('payment-status', {
+    body: { order_id: orderId, customer_phone: customerPhone },
+  })
+  if (error) {
+    return { status: null, errorMessage: error.message ?? 'status_check_failed' }
+  }
+  return { status: data as PaymentStatusResponse, errorMessage: null }
 }
 
 // ---------------------------------------------------------------------------

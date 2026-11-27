@@ -132,12 +132,24 @@ export interface OrderReceipt {
   delivery_distance_km: number
   delivery_date: string
   slot_label: string
+  /** true when the create-order Telegram owner notification succeeded */
+  owner_notified?: boolean
   /** server-normalized items with prices, for the receipt display */
   items: { product_name: string; weight_g: number; price_per_kg: number; line_total: number }[]
   /** M4 — set true ONLY after server-side Razorpay signature verification */
   payment_verified?: boolean
   /** M4 — present only when payment_verified is true */
   razorpay_payment_id?: string
+}
+
+/**
+ * Manual PhonePe QR flow — payment-status poll response. The Order ID is
+ * included ONLY after the owner's admin approval; before that it is null.
+ */
+export interface PaymentStatusResponse {
+  order_id: string
+  payment_status: 'paid' | 'unpaid'
+  order_number: string | null
 }
 
 // ---------------------------------------------------------------------------
@@ -189,6 +201,9 @@ export interface AdminOrderRow {
   customer_name: string
   customer_phone: string
   delivery_address: string
+  /** exact delivery pin stored at order creation (audit/delivery use) */
+  customer_lat: number | null
+  customer_lng: number | null
   pincode: string | null
   instructions: string | null
   delivery_date: string

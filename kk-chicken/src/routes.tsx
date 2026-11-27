@@ -2,6 +2,7 @@ import { createBrowserRouter, Navigate } from 'react-router-dom'
 import Layout from '@/components/layout/Layout'
 import Home from '@/pages/Home'
 import Checkout from '@/pages/Checkout'
+import PaymentPage from '@/pages/PaymentPage'
 import OrderSuccess from '@/pages/OrderSuccess'
 import TrackOrder from '@/pages/TrackOrder'
 import AdminLayout from '@/components/admin/AdminLayout'
@@ -26,6 +27,7 @@ export const routes = createBrowserRouter([
     children: [
       { path: '/', element: <Home /> },
       { path: '/checkout', element: <Checkout /> },
+      { path: '/payment', element: <PaymentPage /> },
       { path: '/order-success', element: <OrderSuccess /> },
       { path: '/track-order', element: <TrackOrder /> },
       { path: '/404', element: <NotFound /> },

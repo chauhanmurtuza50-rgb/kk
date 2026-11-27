@@ -200,10 +200,13 @@ export function summarizeTodayOrders(
 }
 
 // ---------------------------------------------------------------------------
-// store_settings write whitelist (M6 §6) — INVARIANT 5.
-// delivery_fee_rate_per_km, max_delivery_radius_km, min_order_g and
-// order_prefix are intentionally EXCLUDED: they encode the owner-confirmed
-// M3 business rules (₹8/KM, 30 KM, 1 KG min, "KK") and must not change here.
+// store_settings write whitelist (M6 §6, extended by FINAL corrections) —
+// INVARIANT 5. delivery_fee_rate_per_km and max_delivery_radius_km are now
+// owner-editable (owner request: "change delivery charges and relevant
+// delivery settings") — each write must pass validateDeliveryFeeRate /
+// validateDeliveryRadius below, and every new order is still re-priced
+// SERVER-SIDE by create-order/quote-delivery from these columns.
+// min_order_g and order_prefix stay fixed (M3 business rules: 1 KG, "KK").
 // The private origin columns (shop_address_private/shop_lat/shop_lng) are
 // likewise excluded — never read, never written by the admin frontend.
 // ---------------------------------------------------------------------------
@@ -212,6 +215,8 @@ export const STORE_SETTINGS_WRITABLE_COLUMNS = [
   'is_open',
   'order_cutoff_minutes',
   'owner_display_phone',
+  'delivery_fee_rate_per_km',
+  'max_delivery_radius_km',
 ] as const
 
 export const MIN_ORDER_CUTOFF_MINUTES = 15
@@ -257,6 +262,76 @@ export function validateOwnerDisplayPhone(raw: string): OwnerPhoneValidation {
     return { ok: false, value: null, error: 'Enter a valid 10-digit Indian mobile number.' }
   }
   return { ok: true, value: trimmed, error: null }
+}
+
+// ---------------------------------------------------------------------------
+// Delivery charges (FINAL corrections — owner-editable, validated)
+// ---------------------------------------------------------------------------
+
+export const MIN_DELIVERY_FEE_PER_KM = 0
+export const MAX_DELIVERY_FEE_PER_KM = 500
+export const MIN_DELIVERY_RADIUS_KM = 1
+export const MAX_DELIVERY_RADIUS_KM = 100
+
+export interface DeliveryFeeRateValidation {
+  ok: boolean
+  value: number | null
+  error: string | null
+}
+
+/**
+ * Parse & validate the delivery fee per KM typed by the admin.
+ * Accepts "0" (free delivery), "8", "8.5", "8.50"; rejects non-numeric,
+ * negative, > 500, more than 2 decimals. create-order re-prices every order
+ * server-side from this column, so a change affects NEW orders only.
+ */
+export function validateDeliveryFeeRate(raw: string): DeliveryFeeRateValidation {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: false, value: null, error: 'Enter the delivery fee per KM (0 for free).' }
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    return { ok: false, value: null, error: 'Use digits only, e.g. 8 or 8.50.' }
+  }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) return { ok: false, value: null, error: 'Enter a valid number.' }
+  if (value < MIN_DELIVERY_FEE_PER_KM) {
+    return { ok: false, value: null, error: 'The fee cannot be negative.' }
+  }
+  if (value > MAX_DELIVERY_FEE_PER_KM) {
+    return {
+      ok: false,
+      value: null,
+      error: `Fee cannot exceed ₹${MAX_DELIVERY_FEE_PER_KM} per KM.`,
+    }
+  }
+  const decimals = trimmed.includes('.') ? trimmed.split('.')[1] : ''
+  if (decimals.length > 2) {
+    return { ok: false, value: null, error: 'Use at most 2 decimal places.' }
+  }
+  return { ok: true, value: Math.round(value * 100) / 100, error: null }
+}
+
+export interface DeliveryRadiusValidation {
+  ok: boolean
+  value: number | null
+  error: string | null
+}
+
+/** Validate the max delivery radius (whole KM, 1–100). */
+export function validateDeliveryRadius(raw: string): DeliveryRadiusValidation {
+  const trimmed = raw.trim()
+  if (!trimmed) return { ok: false, value: null, error: 'Enter the maximum delivery radius in KM.' }
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, value: null, error: 'Use whole kilometres, e.g. 30.' }
+  }
+  const value = Number(trimmed)
+  if (value < MIN_DELIVERY_RADIUS_KM || value > MAX_DELIVERY_RADIUS_KM) {
+    return {
+      ok: false,
+      value: null,
+      error: `Radius must be between ${MIN_DELIVERY_RADIUS_KM} and ${MAX_DELIVERY_RADIUS_KM} KM.`,
+    }
+  }
+  return { ok: true, value, error: null }
 }
 
 // ---------------------------------------------------------------------------

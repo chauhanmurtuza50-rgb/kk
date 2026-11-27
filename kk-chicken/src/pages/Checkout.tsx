@@ -4,12 +4,7 @@ import { useCart } from '@/context/CartContext'
 import { useSlots } from '@/hooks/useSlots'
 import { formatMoney, formatMoneyCompact, formatWeight } from '@/lib/money'
 import { isSupabaseConfigured } from '@/lib/supabaseClient'
-import { createOrder, quoteDelivery, startRazorpayPayment, verifyRazorpayPayment } from '@/lib/edgeFunctions'
-import {
-  isRazorpayConfigured,
-  openRazorpayCheckout,
-  RazorpayCheckoutError,
-} from '@/lib/razorpay'
+import { createOrder, quoteDelivery } from '@/lib/edgeFunctions'
 import {
   trimAddress,
   validateHouse,
@@ -32,9 +27,10 @@ import Field from '@/components/checkout/Field'
 import LocationPicker from '@/components/checkout/LocationPicker'
 
 /**
- * M3+M4 — Guest checkout with Razorpay payment. NO signup / login / customer
- * account / password is ever created (owner rule §1): customer details are
- * stored WITH the order (orders table), never as a reusable profile.
+ * M3 + Business workflow v4 — guest checkout, manual PhonePe QR payment.
+ * NO signup / login / customer account / password is ever created (owner rule
+ * §1): customer details are stored WITH the order (orders table), never as a
+ * reusable profile.
  *
  * Security model (§7):
  *  - the browser sends ONLY product ids + weights + contact/address fields;
@@ -43,20 +39,23 @@ import LocationPicker from '@/components/checkout/LocationPicker'
  *    everything authoritatively;
  *  - nothing here trusts client math for money.
  *
- * M4 payment flow (the browser NEVER decides payment success):
- *  1. place the order (M3 rules unchanged) → pending_payment / unpaid;
- *  2. `create-razorpay-order` returns the trusted amount (orders.total in
- *     paise) + Razorpay order id — the amount is NEVER client-computed;
- *  3. official Razorpay Checkout modal opens with that amount;
- *  4. its handler payload is passed UNTOUCHED to `verify-payment`, which
- *     verifies the HMAC signature server-side and atomically marks the
- *     order paid. Dismissal/failure only shows a retryable error — the
- *     order stays pending_payment (never marked paid).
+ * Manual payment workflow (NO online checkout on this page):
+ *  1. Place Order → `create-order` (M3 rules unchanged) → order saved as
+ *     pending_payment / unpaid;
+ *  2. `create-order` itself notifies the owner's Telegram bot
+ *     (@KKChickenOrdersBot) with the complete order details — contact,
+ *     address + landmark, items, exact total, payment PENDING, lat/lng and
+ *     a clickable Google Maps link (plus the location pin via sendLocation);
+ *  3. the customer is taken to the PhonePe QR payment page to pay manually;
+ *  4. the owner verifies the ACTUAL credited payment in PhonePe and approves
+ *     it in the admin panel — NOTHING on this page can ever mark an order
+ *     paid, and the Order ID stays hidden until that approval.
  *
- * WhatsApp notifications belong to M5.
+ * The Razorpay flow (M4) is RETAINED in the codebase but is not part of the
+ * customer flow anymore: this page never calls it.
  */
 
-type PayFlowState = 'idle' | 'creating_order' | 'paying' | 'verifying' | 'paid'
+type PayFlowState = 'idle' | 'creating_order'
 
 export default function Checkout() {
   const navigate = useNavigate()
@@ -81,11 +80,9 @@ export default function Checkout() {
   const [quoteLoading, setQuoteLoading] = useState(false)
   const [quoteError, setQuoteError] = useState<string | null>(null)
 
-  // ---- order placement + payment state --------------------------------
+  // ---- order placement state ------------------------------------------
   const [flowState, setFlowState] = useState<PayFlowState>('idle')
   const [orderError, setOrderError] = useState<string | null>(null)
-  /** the placed (still unpaid) order — payment retries NEVER re-place it */
-  const [pendingReceipt, setPendingReceipt] = useState<OrderReceipt | null>(null)
 
   const backendReady = isSupabaseConfigured
   const quoteServable = quote?.servable === true
@@ -192,87 +189,13 @@ export default function Checkout() {
     }
   }
 
-  // ---- payment (M4) — order is ALREADY placed; the amount comes from the
-  // server, the checkout modal is official Razorpay, and verification is
-  // server-side. Nothing in this function decides payment success.
-  const runPayment = async (receipt: OrderReceipt) => {
-    if (!isRazorpayConfigured()) {
-      // M3-equivalent fallback: order stays pending_payment, team confirms manually
-      setOrderError(
-        'Online payment is not enabled yet — your order is saved and our team will contact you on your mobile number to confirm it.',
-      )
-      setFlowState('idle')
-      return
-    }
-    setFlowState('paying')
-    const { session, errorMessage: sessionError } = await startRazorpayPayment({
-      order_number: receipt.order_number,
-    })
-    if (sessionError || !session) {
-      setOrderError(sessionError ?? 'Could not start the payment — please try again.')
-      setFlowState('idle')
-      return
-    }
-    try {
-      const checkout = await openRazorpayCheckout({
-        key: import.meta.env.VITE_RAZORPAY_KEY_ID,
-        order_id: session.razorpay_order_id,
-        amount: session.amount_paise, // trusted server-side total, paise
-        currency: session.currency,
-        name: 'KK Chicken',
-        description: `Fresh chicken order ${receipt.order_number}`,
-        prefill: { name: name.trim(), contact: phone.replace(/\s|-/g, '') },
-        theme: { color: '#e23b2e' },
-      })
-      setFlowState('verifying')
-      const { result, errorMessage: verifyError } = await verifyRazorpayPayment({
-        razorpay_order_id: checkout.razorpay_order_id,
-        razorpay_payment_id: checkout.razorpay_payment_id,
-        razorpay_signature: checkout.razorpay_signature,
-      })
-      if (verifyError || !result || !result.payment_verified) {
-        // invalid signature / mismatch / race — the server did NOT mark it paid
-        setOrderError(verifyError ?? 'Payment verification failed — your order stays unpaid. Please contact us before retrying.')
-        setFlowState('idle')
-        return
-      }
-      setFlowState('paid')
-      clear()
-      navigate('/order-success', {
-        state: {
-          receipt: {
-            ...receipt,
-            payment_verified: true,
-            razorpay_payment_id: result.razorpay_payment_id ?? checkout.razorpay_payment_id,
-          } satisfies OrderReceipt,
-        },
-      })
-    } catch (e) {
-      if (e instanceof RazorpayCheckoutError) {
-        if (e.reason === 'payment_dismissed') {
-          setOrderError('Payment was not completed — your order is saved as pending payment. Use “Retry payment” when ready.')
-        } else if (e.reason === 'payment_failed') {
-          setOrderError(`Payment failed${e.detail ? `: ${e.detail}` : ''} — your order stays unpaid. You can retry the payment.`)
-        } else {
-          setOrderError('The payment gateway could not load — please check your connection and retry.')
-        }
-      } else {
-        setOrderError('The payment could not be processed — please try again in a moment.')
-      }
-      setFlowState('idle')
-    }
-  }
-
-  // ---- order placement + payment entry ------------------------------------
+  // ---- order placement — the server creates the order, notifies the owner's
+  // Telegram bot, and the customer is handed to the PhonePe QR payment page.
+  // The exact phone is carried in navigation state for payment-status polling
+  // (it is already the customer's own number).
   const placeOrder = async () => {
     if (flowState !== 'idle') return // duplicate-submission guard
     setOrderError(null)
-
-    // retry path: the order is ALREADY placed — never create a duplicate KK order
-    if (pendingReceipt) {
-      await runPayment(pendingReceipt)
-      return
-    }
 
     const fieldErrors = validateAll()
     if (Object.values(fieldErrors).some(Boolean)) return
@@ -302,8 +225,22 @@ export default function Checkout() {
       setFlowState('idle')
       return
     }
-    setPendingReceipt(receipt) // payment retries reuse THIS order
-    await runPayment(receipt)
+    clear()
+    navigate('/payment', {
+      state: {
+        receipt: receipt satisfies OrderReceipt,
+        customerPhone: req.customer_phone,
+        customerName: req.customer_name,
+        addressText: [
+          address.house,
+          address.street,
+          address.landmark,
+          address.pincode,
+        ]
+          .filter(Boolean)
+          .join(', '),
+      },
+    })
   }
 
   return (
@@ -575,22 +512,12 @@ export default function Checkout() {
         disabled={flowState !== 'idle'}
         className="btn-primary w-full min-h-[52px] text-base"
       >
-        {flowState === 'creating_order'
-          ? 'Placing your order…'
-          : flowState === 'paying'
-            ? 'Opening payment…'
-            : flowState === 'verifying'
-              ? 'Verifying your payment…'
-              : flowState === 'paid'
-                ? 'Payment verified ✓'
-                : pendingReceipt
-                  ? 'Retry payment'
-                  : 'Place order & pay'}
+        {flowState === 'creating_order' ? 'Placing your order…' : 'Place order'}
       </button>
       <p className="text-xs text-charcoal-500 text-center -mt-3">
-        {isRazorpayConfigured()
-          ? 'Payments are processed securely by Razorpay — UPI, cards and netbanking. Your order is marked paid only after our server verifies the payment.'
-          : 'Online payment is not enabled yet — your order is saved as pending payment and our team will contact you to confirm it.'}
+        After you place the order, you will go to the payment page to scan our
+        PhonePe QR and pay the exact amount. Your order is confirmed only after
+        we verify the payment — nothing is charged automatically.
       </p>
     </main>
   )

@@ -1,20 +1,26 @@
 /**
- * Store management (M6 §6): open/closed switch, order cutoff, owner display
- * phone, and a read-only view of the delivery configuration.
+ * Store management (M6 §6 + FINAL corrections): open/closed switch, order
+ * cutoff, owner display phone, and EDITABLE delivery charges (fee per KM,
+ * max radius).
  *
  * PRIVACY (hard requirement): the private origin columns
  * (shop_address_private, shop_lat, shop_lng) are NEVER selected by this
  * page — fetchStoreSettings uses an explicit safe-column list, so the shop's
  * exact location can never reach the browser. No API secrets exist in any
- * frontend-readable table. The delivery fee rate / radius / min-order /
- * prefix are shown read-only: they encode the owner-confirmed M3 business
- * rules (₹8/KM, 30 KM, 1 KG, "KK") and changing them would alter pricing and
- * delivery rules, which M6 forbids.
+ * frontend-readable table. Every delivery-charge edit is validated
+ * (adminLogic) and applied through the RLS-guarded, whitelisted store update;
+ * create-order re-prices each order SERVER-SIDE, so changes affect new
+ * orders only.
  */
 
 import { useCallback, useEffect, useState } from 'react'
 import { fetchStoreSettings, updateStoreSettings } from '@/lib/adminData'
-import { validateOrderCutoff, validateOwnerDisplayPhone } from '@/lib/adminLogic'
+import {
+  validateDeliveryFeeRate,
+  validateDeliveryRadius,
+  validateOrderCutoff,
+  validateOwnerDisplayPhone,
+} from '@/lib/adminLogic'
 import { formatWeight } from '@/lib/money'
 import { Banner, ConfirmDialog, Spinner } from '@/components/admin/Feedback'
 import type { StoreSettingsSafe } from '@/types/domain'
@@ -27,6 +33,8 @@ export default function Settings() {
 
   const [cutoffDraft, setCutoffDraft] = useState('')
   const [phoneDraft, setPhoneDraft] = useState('')
+  const [feeDraft, setFeeDraft] = useState('')
+  const [radiusDraft, setRadiusDraft] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
 
   const [dialog, setDialog] = useState<
@@ -45,6 +53,8 @@ export default function Settings() {
       setSettings(res.data)
       setCutoffDraft(res.data.order_cutoff_minutes == null ? '' : String(res.data.order_cutoff_minutes))
       setPhoneDraft(res.data.owner_display_phone ?? '')
+      setFeeDraft(String(res.data.delivery_fee_rate_per_km))
+      setRadiusDraft(String(res.data.max_delivery_radius_km))
     } else {
       setError(res.error)
     }
@@ -55,7 +65,12 @@ export default function Settings() {
     void load()
   }, [load, reloadKey])
 
-  function validateDrafts(): { cutoff: number | null; phone: string | null } | null {
+  function validateDrafts(): {
+    cutoff: number | null
+    phone: string | null
+    fee: number
+    radius: number
+  } | null {
     const cutoffCheck = validateOrderCutoff(cutoffDraft)
     if (!cutoffCheck.ok) {
       setFormError(cutoffCheck.error)
@@ -66,8 +81,18 @@ export default function Settings() {
       setFormError(phoneCheck.error)
       return null
     }
+    const feeCheck = validateDeliveryFeeRate(feeDraft)
+    if (!feeCheck.ok || feeCheck.value === null) {
+      setFormError(feeCheck.error)
+      return null
+    }
+    const radiusCheck = validateDeliveryRadius(radiusDraft)
+    if (!radiusCheck.ok || radiusCheck.value === null) {
+      setFormError(radiusCheck.error)
+      return null
+    }
     setFormError(null)
-    return { cutoff: cutoffCheck.value, phone: phoneCheck.value }
+    return { cutoff: cutoffCheck.value, phone: phoneCheck.value, fee: feeCheck.value, radius: radiusCheck.value }
   }
 
   function toggleOpen() {
@@ -94,12 +119,16 @@ export default function Settings() {
             return updateStoreSettings({
               order_cutoff_minutes: drafts.cutoff,
               owner_display_phone: drafts.phone,
+              delivery_fee_rate_per_km: drafts.fee,
+              max_delivery_radius_km: drafts.radius,
             }).then((res) => {
               if (res.ok) {
                 setSettings(res.data)
                 setCutoffDraft(res.data.order_cutoff_minutes == null ? '' : String(res.data.order_cutoff_minutes))
                 setPhoneDraft(res.data.owner_display_phone ?? '')
-                setNotice('Store settings saved.')
+                setFeeDraft(String(res.data.delivery_fee_rate_per_km))
+                setRadiusDraft(String(res.data.max_delivery_radius_km))
+                setNotice('Store settings saved. New delivery charges apply to NEW orders only.')
               } else {
                 setError(res.error)
               }
@@ -188,7 +217,7 @@ export default function Settings() {
                 value={phoneDraft}
                 onChange={(e) => setPhoneDraft(e.target.value)}
                 placeholder="10-digit mobile"
-                className="min-h-[44px] w-48 rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
+                className="min-h-[44px] w-48 rounded-xl border border-charcoal-200 px-3 text-sm text-charcoal-900 focus:border-brand-400"
               />
             </div>
 
@@ -197,23 +226,53 @@ export default function Settings() {
             </button>
           </section>
 
-          {/* delivery configuration — READ-ONLY (M3 business rules) */}
+          {/* delivery charges — EDITABLE (FINAL corrections) */}
+          <section className="rounded-2xl bg-white p-4 shadow-card">
+            <h2 className="font-display text-base font-bold text-charcoal-900">Delivery charges</h2>
+            <p className="mt-0.5 text-xs text-charcoal-500">
+              Each order's fee is computed server-side from these values — changes apply to NEW
+              orders only; orders already placed keep their original fee.
+            </p>
+            <div className="mt-3">
+              <label htmlFor="dfee" className="mb-1 block text-xs font-semibold text-charcoal-600">
+                Delivery fee per KM (driving distance) — 0 for free delivery
+              </label>
+              <input
+                id="dfee"
+                type="text"
+                inputMode="decimal"
+                value={feeDraft}
+                onChange={(e) => setFeeDraft(e.target.value)}
+                placeholder="e.g. 8 or 8.50"
+                className="min-h-[44px] w-40 rounded-xl border border-charcoal-200 px-3 text-sm text-charcoal-900 focus:border-brand-400"
+              />
+            </div>
+            <div className="mt-3">
+              <label htmlFor="dradius" className="mb-1 block text-xs font-semibold text-charcoal-600">
+                Maximum delivery radius (KM, whole numbers)
+              </label>
+              <input
+                id="dradius"
+                type="text"
+                inputMode="numeric"
+                value={radiusDraft}
+                onChange={(e) => setRadiusDraft(e.target.value)}
+                placeholder="e.g. 30"
+                className="min-h-[44px] w-40 rounded-xl border border-charcoal-200 px-3 text-sm text-charcoal-900 focus:border-brand-400"
+              />
+            </div>
+            <button type="button" className="btn-primary mt-4 w-full" onClick={() => setDialog({ kind: 'save' })}>
+              Save delivery charges
+            </button>
+          </section>
+
+          {/* fixed delivery configuration — read-only */}
           <section className="rounded-2xl bg-white p-4 shadow-card">
             <h2 className="font-display text-base font-bold text-charcoal-900">Delivery configuration</h2>
             <p className="mt-0.5 text-xs text-charcoal-500">
-              View-only — these encode the confirmed delivery rules and are computed server-side.
+              Fixed business rules — computed server-side, not editable here.
             </p>
             <dl className="mt-3 space-y-1.5 text-sm">
-              <div className="flex justify-between">
-                <dt className="text-charcoal-500">Delivery fee</dt>
-                <dd className="font-medium text-charcoal-900">
-                  ₹{settings.delivery_fee_rate_per_km.toFixed(2)} per KM (driving distance)
-                </dd>
-              </div>
-              <div className="flex justify-between">
-                <dt className="text-charcoal-500">Max delivery radius</dt>
-                <dd className="font-medium text-charcoal-900">{settings.max_delivery_radius_km} KM</dd>
-              </div>
               <div className="flex justify-between">
                 <dt className="text-charcoal-500">Minimum order weight</dt>
                 <dd className="font-medium text-charcoal-900">{formatWeight(settings.min_order_g)}</dd>
@@ -263,7 +322,23 @@ export default function Settings() {
       <ConfirmDialog
         open={dialog?.kind === 'save'}
         title="Save settings?"
-        body={<p>Order cutoff: {validateOrderCutoff(cutoffDraft).value == null ? 'disabled' : `${validateOrderCutoff(cutoffDraft).value} minutes`} · Contact phone: {validateOwnerDisplayPhone(phoneDraft).value ?? 'none'}</p>}
+        body={
+          dialog?.kind === 'save' ? (
+            <div className="space-y-1">
+              <p>
+                Order cutoff:{' '}
+                {validateOrderCutoff(cutoffDraft).value == null
+                  ? 'disabled'
+                  : `${validateOrderCutoff(cutoffDraft).value} minutes`}{' '}
+                · Contact phone: {validateOwnerDisplayPhone(phoneDraft).value ?? 'none'}
+              </p>
+              <p>
+                Delivery fee: ₹{validateDeliveryFeeRate(feeDraft).value ?? '—'} per KM · Max radius:{' '}
+                {validateDeliveryRadius(radiusDraft).value ?? '—'} KM (new orders only)
+              </p>
+            </div>
+          ) : null
+        }
         confirmLabel="Save"
         busy={busy}
         onConfirm={confirmDialog}

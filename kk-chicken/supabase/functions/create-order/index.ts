@@ -12,11 +12,18 @@
 //   - inserts order + order_items with the service role (RLS gives customers
 //     no direct write path — §4.1)
 //   - order status: 'pending_payment' / payment 'unpaid' — NO payment claims
-//     (Razorpay = M4), NO WhatsApp (M5)
+//     (manual PhonePe QR flow; nothing is ever auto-marked paid)
+//   - Business workflow v4: AFTER the order + items persist, the owner's bot
+//     @KKChickenOrdersBot receives the complete order details via TELEGRAM
+//     (customer, address + landmark, items, exact total, payment PENDING,
+//     lat/lng, clickable Google Maps link, and the location pin via
+//     sendLocation). Failure-tolerant: a Telegram outage can never fail the
+//     saved order.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { clientIp, errorResponse, json, preflight, rateLimited } from '../_lib/http.ts'
 import { getStoreSettings, resolveDelivery } from '../_lib/google.ts'
+import { notifyOwnerNewOrderTelegram, type TelegramOrderData } from '../_lib/telegram.ts'
 import {
   composeDeliveryAddressSafe,
   generateOrderNumber,
@@ -25,6 +32,7 @@ import {
   validateCustomerInput,
   type ProductRow,
 } from '../_lib/rules.ts'
+import { getTelegramConfig } from '../_lib/telegram.ts'
 
 Deno.serve(async (req: Request) => {
   const pre = preflight(req)
@@ -216,7 +224,42 @@ Deno.serve(async (req: Request) => {
       return errorResponse('order_items_failed', 500)
     }
 
-    // ---- receipt (M3 boundary: pending payment, no Razorpay, no WhatsApp) --
+    // ---- owner TELEGRAM notification (failure-tolerant) ---------------------
+    // The order + items are already persisted above — a Telegram outage can
+    // never lose the order. The message carries the complete details incl.
+    // the exact lat/lng and a clickable Google Maps link; the location pin is
+    // sent separately via sendLocation (best-effort).
+    const telegramData: TelegramOrderData = {
+      order_number: order.order_number,
+      customer_name: input.customer_name,
+      customer_phone: input.customer_phone,
+      delivery_address: deliveryAddress,
+      landmark: input.landmark,
+      customer_lat: input.pin.lat,
+      customer_lng: input.pin.lng,
+      subtotal,
+      delivery_fee: deliveryFee,
+      total,
+      items: priced.items.map((i) => ({
+        product_name: i.product_name,
+        weight_g: i.weight_g,
+        price_per_kg: i.price_per_kg,
+        line_total: i.line_total,
+      })),
+    }
+    const telegram = await notifyOwnerNewOrderTelegram(
+      getTelegramConfig(Deno.env),
+      telegramData,
+      { lat: input.pin.lat, lng: input.pin.lng },
+    )
+    if (!telegram.sent) {
+      console.error(
+        `telegram notify failed for order ${order.order_number}:`,
+        telegram.error ?? 'unknown',
+      )
+    }
+
+    // ---- receipt (M3 boundary: pending payment, no Razorpay) ----------------
     return json({
       order_id: order.id,
       order_number: order.order_number,
@@ -226,6 +269,7 @@ Deno.serve(async (req: Request) => {
       delivery_distance_km: resolution.distance_km,
       delivery_date: deliveryDate,
       slot_label: slot.label,
+      owner_notified: telegram.sent,
       items: priced.items.map((i) => ({
         product_name: i.product_name,
         weight_g: i.weight_g,

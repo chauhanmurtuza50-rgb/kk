@@ -15,7 +15,8 @@
  *      products        → price_per_kg OR is_active
  *      delivery_slots  → label/times/capacity/is_active/sort_order
  *      delivery_areas  → area_name/pincode/is_active/note (display-only list)
- *      store_settings  → is_open/order_cutoff_minutes/owner_display_phone
+ *      store_settings  → is_open/order_cutoff_minutes/owner_display_phone/
+ *                        delivery_fee_rate_per_km/max_delivery_radius_km
  *                        (whitelist in adminLogic.STORE_SETTINGS_WRITABLE_COLUMNS;
  *                        private origin columns never selected or written)
  *  - No demo fallback: when Supabase is not configured every function fails
@@ -321,7 +322,8 @@ export interface AdminOrderPage {
 const ORDERS_PAGE_SIZE = 25
 
 const ORDER_LIST_COLUMNS =
-  'id, order_number, customer_name, customer_phone, delivery_address, pincode, instructions, ' +
+  'id, order_number, customer_name, customer_phone, delivery_address, customer_lat, customer_lng, ' +
+  'pincode, instructions, ' +
   'delivery_date, delivery_slot_id, subtotal, delivery_fee, total, status, payment_status, ' +
   'razorpay_order_id, razorpay_payment_id, created_at, updated_at'
 
@@ -470,11 +472,29 @@ export async function fetchStoreSettings(): Promise<AdminResult<StoreSettingsSaf
 }
 
 export async function updateStoreSettings(
-  patch: Partial<Pick<StoreSettingsSafe, 'is_open' | 'order_cutoff_minutes' | 'owner_display_phone'>>,
+  patch: Partial<
+    Pick<
+      StoreSettingsSafe,
+      | 'is_open'
+      | 'order_cutoff_minutes'
+      | 'owner_display_phone'
+      | 'delivery_fee_rate_per_km'
+      | 'max_delivery_radius_km'
+    >
+  >,
 ): Promise<AdminResult<StoreSettingsSafe>> {
   if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
   // Runtime whitelist assert — defence in depth on top of the typed caller.
-  const allowed: ReadonlySet<string> = new Set(['is_open', 'order_cutoff_minutes', 'owner_display_phone'])
+  // delivery_fee_rate_per_km + max_delivery_radius_km were opened up for the
+  // owner (FINAL corrections: "change delivery charges and relevant delivery
+  // settings") — every write still passes a validator first.
+  const allowed: ReadonlySet<string> = new Set([
+    'is_open',
+    'order_cutoff_minutes',
+    'owner_display_phone',
+    'delivery_fee_rate_per_km',
+    'max_delivery_radius_km',
+  ])
   for (const key of Object.keys(patch)) {
     if (!allowed.has(key)) {
       return { ok: false, error: `Column “${key}” is not editable in the admin panel.` }

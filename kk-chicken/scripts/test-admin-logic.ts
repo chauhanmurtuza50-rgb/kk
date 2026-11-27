@@ -19,6 +19,8 @@ import {
   STORE_SETTINGS_WRITABLE_COLUMNS,
   summarizeTodayOrders,
   validateAreaInput,
+  validateDeliveryFeeRate,
+  validateDeliveryRadius,
   validateOrderCutoff,
   validateOwnerDisplayPhone,
   validatePricePerKg,
@@ -112,6 +114,25 @@ console.log('— order cutoff & owner phone (M6 §6) —')
   check('letter phone rejected', !validateOwnerDisplayPhone('987654abcd').ok)
 }
 
+console.log('— delivery charges validation (FINAL corrections) —')
+{
+  check('8 valid fee', validateDeliveryFeeRate('8').ok && validateDeliveryFeeRate('8').value === 8)
+  check('8.50 valid fee', validateDeliveryFeeRate('8.50').ok && validateDeliveryFeeRate('8.50').value === 8.5)
+  check('0 valid (free delivery)', validateDeliveryFeeRate('0').ok && validateDeliveryFeeRate('0').value === 0)
+  check('empty fee rejected', !validateDeliveryFeeRate('').ok)
+  check('negative fee rejected', !validateDeliveryFeeRate('-2').ok)
+  check('fee 501 rejected (above cap)', !validateDeliveryFeeRate('501').ok)
+  check('3-decimal fee rejected', !validateDeliveryFeeRate('8.555').ok)
+  check('letter fee rejected', !validateDeliveryFeeRate('eight').ok)
+  check('30 valid radius', validateDeliveryRadius('30').ok && validateDeliveryRadius('30').value === 30)
+  check('radius 1 accepted (minimum)', validateDeliveryRadius('1').ok)
+  check('radius 101 rejected (above cap)', !validateDeliveryRadius('101').ok)
+  check('radius 0 rejected', !validateDeliveryRadius('0').ok)
+  check('decimal radius rejected', !validateDeliveryRadius('30.5').ok)
+  check('empty radius rejected', !validateDeliveryRadius('').ok)
+  check('letter radius rejected', !validateDeliveryRadius('thirty').ok)
+}
+
 console.log('— area validation (M6 §6) —')
 {
   check('area valid without pincode', validateAreaInput('Kalyan', '').ok)
@@ -147,10 +168,14 @@ console.log('— "today" in the shop timezone —')
 console.log('— security invariants: store_settings whitelist —')
 {
   check(
-    'store writable columns EXCLUDE private origin + pricing rules',
+    'store writable columns EXCLUDE private origin + min order/prefix rules',
     JSON.stringify([...STORE_SETTINGS_WRITABLE_COLUMNS].sort()) ===
-      JSON.stringify(['is_open', 'order_cutoff_minutes', 'owner_display_phone'].sort()),
+      JSON.stringify(
+        ['is_open', 'order_cutoff_minutes', 'owner_display_phone', 'delivery_fee_rate_per_km', 'max_delivery_radius_km'].sort(),
+      ),
   )
+  check('min_order_g and order_prefix stay NOT writable',
+    !STORE_SETTINGS_WRITABLE_COLUMNS.includes('min_order_g') && !STORE_SETTINGS_WRITABLE_COLUMNS.includes('order_prefix'))
 }
 
 // Source-level invariant checks: adminData.ts must never write payment or
