@@ -7,32 +7,48 @@
     @apply antialiased;
   }
   body {
-    @apply bg-cream text-charcoal-900 font-body;
+    @apply bg-kk-bg text-kk-ink font-body;
   }
   /* Accessible focus ring everywhere */
   :focus-visible {
-    @apply outline-none ring-2 ring-brand-500 ring-offset-2 ring-offset-cream;
+    @apply outline-none ring-2 ring-kk-red ring-offset-2 ring-offset-kk-bg;
   }
 }
 
 @layer components {
-  /* Shared button base — refined per-component in M2 */
+  /*
+   * Approved storefront design system (mockups assets/style.css):
+   * pill buttons on the 135° brand gradient, Poppins 700.
+   */
   .btn-primary {
-    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl
-      bg-brand-500 text-white font-display font-semibold
-      hover:bg-brand-600 active:bg-brand-700 transition-colors;
+    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-full
+      bg-kk-grad text-white font-display font-bold
+      shadow-kk-btn hover:brightness-105 active:brightness-95 transition;
   }
+  /* Soft pink secondary — "Back to Home", ghost actions */
   .btn-secondary {
-    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl
-      bg-white text-charcoal-900 border border-charcoal-200 font-display font-semibold
-      hover:border-charcoal-400 transition-colors;
+    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-full
+      bg-kk-pink-soft text-kk-red-deep border-[1.5px] border-kk-pink
+      font-display font-bold hover:bg-kk-pink/50 transition-colors;
+  }
+  /* White outline secondary (kept for neutral contexts) */
+  .btn-outline {
+    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-full
+      bg-white text-kk-ink border-[1.5px] border-kk-line
+      font-display font-bold shadow-kk-sm hover:border-kk-red/40 transition-colors;
   }
   /* Owner M2 correction: "pending change" state — visually distinct from a
      plain add so the customer sees the button will CHANGE the cart weight */
   .btn-update {
-    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl
-      bg-charcoal-900 text-white font-display font-semibold
-      hover:bg-charcoal-800 active:bg-charcoal-950 transition-colors;
+    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-full
+      bg-kk-ink text-white font-display font-bold
+      hover:opacity-90 active:opacity-80 transition-opacity;
+  }
+  /* WhatsApp CTA (approved mockups) */
+  .btn-wa {
+    @apply inline-flex items-center justify-center min-h-[44px] px-5 rounded-full
+      bg-kk-grad-green text-white font-display font-bold shadow-kk-wa
+      hover:brightness-105 active:brightness-95 transition;
   }
 }
 
@@ -42,7 +58,7 @@
   height: 28px;
   border-radius: 50% 50% 50% 0;
   transform: rotate(-45deg);
-  background: #e23b2e;
+  background: #c21e3c;
   border: 2px solid #ffffff;
-  box-shadow: 0 2px 6px rgba(22, 22, 21, 0.35);
+  box-shadow: 0 2px 6px rgba(46, 18, 22, 0.35);
 }

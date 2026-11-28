@@ -32,7 +32,10 @@ import LocationPicker from '@/components/checkout/LocationPicker'
  * §1): customer details are stored WITH the order (orders table), never as a
  * reusable profile.
  *
- * Security model (§7):
+ * Restyled to the APPROVED mockup design (04-checkout.html): app bar with
+ * step indicator + progress bar, soft cards, red-accent labels, map card.
+ *
+ * Security model (§7) — UNCHANGED:
  *  - the browser sends ONLY product ids + weights + contact/address fields;
  *  - delivery fee & distance come from the `quote-delivery` edge function
  *    for DISPLAY only — `create-order` re-geocodes/re-routes and re-prices
@@ -50,9 +53,6 @@ import LocationPicker from '@/components/checkout/LocationPicker'
  *  4. the owner verifies the ACTUAL credited payment in PhonePe and approves
  *     it in the admin panel — NOTHING on this page can ever mark an order
  *     paid, and the Order ID stays hidden until that approval.
- *
- * The Razorpay flow (M4) is RETAINED in the codebase but is not part of the
- * customer flow anymore: this page never calls it.
  */
 
 type PayFlowState = 'idle' | 'creating_order'
@@ -97,10 +97,10 @@ export default function Checkout() {
     return (
       <main className="min-h-screen flex items-center justify-center px-6">
         <div className="max-w-md text-center">
-          <h1 className="font-display text-2xl font-bold text-charcoal-900">
+          <h1 className="font-display text-2xl font-bold text-kk-ink">
             Your cart is not ready for checkout.
           </h1>
-          <p className="mt-3 text-charcoal-600">
+          <p className="mt-3 text-kk-ink-2">
             Each selected product must be at least 1 KG, and the combined cart
             can weigh at most 30 KG.
           </p>
@@ -244,17 +244,28 @@ export default function Checkout() {
   }
 
   return (
-    <main className="mx-auto max-w-2xl px-4 py-8 sm:py-10 flex flex-col gap-6">
-      <header className="flex flex-col gap-1">
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-charcoal-900">Checkout</h1>
-        <p className="text-sm text-charcoal-600">
-          No account needed — just your details and delivery location.
+    <main className="mx-auto max-w-[480px] px-[18px] py-5 flex flex-col gap-4">
+      {/* page app bar + progress (approved mockup: step 2 of 3) */}
+      <header className="flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <h1 className="font-display text-[16.5px] font-bold text-kk-ink">Delivery Details</h1>
+          <span className="font-display font-bold text-[12px] text-kk-red-deep tabular-nums">
+            {formatMoney(displayTotal)}
+          </span>
+        </div>
+        <p className="text-[10.5px] font-semibold text-kk-muted -mt-2">
+          Step 2 of 3 · Cart → Details → Payment
         </p>
+        <div className="h-[5px] rounded-full bg-kk-pink overflow-hidden flex" aria-hidden="true">
+          <div className="flex-1 bg-kk-grad" />
+          <div className="flex-1 bg-kk-grad opacity-85" />
+          <div className="flex-1" />
+        </div>
       </header>
 
       {/* demo-mode notice (sandbox only) */}
       {!backendReady && (
-        <div className="bg-amber-100 text-amber-900 rounded-xl p-3 text-xs">
+        <div className="bg-[#FFF4E2] border-[1.5px] border-[#F5D9A8] text-[#9A6203] rounded-kk-md p-3 text-xs font-semibold">
           Preview mode: the storefront is not connected to the Supabase backend yet.
           You can fill and review the entire checkout; live delivery verification
           and order placement activate once credentials are configured.
@@ -262,17 +273,19 @@ export default function Checkout() {
       )}
 
       {/* ---------- 1. contact ---------- */}
-      <section className="bg-white rounded-2xl shadow-card p-4 sm:p-6 flex flex-col gap-4">
-        <h2 className="font-display font-semibold text-charcoal-900 flex items-center gap-2">
-          <span className="h-6 w-6 rounded-full bg-brand-500 text-white text-sm font-bold inline-flex items-center justify-center">1</span>
-          Contact
+      <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-4">
+        <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
+          <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
+            1
+          </span>
+          Your <span className="text-kk-red">Details</span>
         </h2>
         <Field
           label="Full name"
           value={name}
           onChange={(e) => setField('name', e.target.value)}
           error={errors.name}
-          placeholder="e.g. Rahul Sharma"
+          placeholder="e.g. Arif Shaikh"
           autoComplete="name"
           maxLength={60}
           inputMode="text"
@@ -290,10 +303,12 @@ export default function Checkout() {
       </section>
 
       {/* ---------- 2. delivery address ---------- */}
-      <section className="bg-white rounded-2xl shadow-card p-4 sm:p-6 flex flex-col gap-4">
-        <h2 className="font-display font-semibold text-charcoal-900 flex items-center gap-2">
-          <span className="h-6 w-6 rounded-full bg-brand-500 text-white text-sm font-bold inline-flex items-center justify-center">2</span>
-          Delivery address
+      <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-4">
+        <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
+          <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
+            2
+          </span>
+          Delivery <span className="text-kk-red">Address</span>
         </h2>
         <Field
           label="House / building / flat"
@@ -325,7 +340,7 @@ export default function Checkout() {
             maxLength={6}
           />
           <Field
-            label="Landmark"
+            label="Area &amp; landmark"
             optional
             value={address.landmark}
             onChange={(e) => setField('landmark', e.target.value)}
@@ -337,37 +352,44 @@ export default function Checkout() {
       </section>
 
       {/* ---------- 3. delivery location (map pin) ---------- */}
-      <section className="bg-white rounded-2xl shadow-card p-4 sm:p-6 flex flex-col gap-4">
-        <h2 className="font-display font-semibold text-charcoal-900 flex items-center gap-2">
-          <span className="h-6 w-6 rounded-full bg-brand-500 text-white text-sm font-bold inline-flex items-center justify-center">3</span>
-          Delivery location <span className="text-xs font-normal text-charcoal-500">(required)</span>
+      <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-3">
+        <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
+          <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
+            3
+          </span>
+          Pin Your <span className="text-kk-red">Exact Location</span>
+          <span className="text-kk-red text-sm" aria-hidden="true">
+            *
+          </span>
         </h2>
         <LocationPicker value={pin} onChange={onPinChange} />
         {errors.pin && (
-          <p className="text-xs font-medium text-brand-600" role="alert">
+          <p className="text-xs font-semibold text-kk-red" role="alert">
             {errors.pin}
           </p>
         )}
       </section>
 
       {/* ---------- 4. delivery slot ---------- */}
-      <section className="bg-white rounded-2xl shadow-card p-4 sm:p-6 flex flex-col gap-4">
-        <h2 className="font-display font-semibold text-charcoal-900 flex items-center gap-2">
-          <span className="h-6 w-6 rounded-full bg-brand-500 text-white text-sm font-bold inline-flex items-center justify-center">4</span>
-          Delivery slot
-          <span className="text-xs font-normal text-charcoal-500">same-day</span>
+      <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-3">
+        <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
+          <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
+            4
+          </span>
+          Delivery <span className="text-kk-red">Slot</span>
+          <span className="text-[10.5px] font-semibold text-kk-muted">same-day</span>
         </h2>
         {slotsLoading && (
           <div className="flex flex-col gap-2" aria-busy="true">
-            <div className="h-12 rounded-xl bg-charcoal-100 animate-pulse" />
-            <div className="h-12 rounded-xl bg-charcoal-100 animate-pulse" />
+            <div className="h-12 rounded-[14px] bg-kk-pink-soft animate-pulse" />
+            <div className="h-12 rounded-[14px] bg-kk-pink-soft animate-pulse" />
           </div>
         )}
         {!slotsLoading && slotsError && (
-          <p className="text-sm text-brand-600">Could not load delivery slots: {slotsError}</p>
+          <p className="text-sm text-kk-red font-semibold">Could not load delivery slots: {slotsError}</p>
         )}
         {!slotsLoading && !slotsError && slots.length === 0 && (
-          <p className="text-sm text-charcoal-600">
+          <p className="text-sm text-kk-ink-2">
             No delivery slots are available right now — please check back soon.
           </p>
         )}
@@ -376,10 +398,10 @@ export default function Checkout() {
             {slots.map((s) => (
               <label
                 key={s.id}
-                className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 cursor-pointer transition-colors ${
+                className={`flex items-center justify-between gap-3 rounded-[13px] border-[1.5px] px-4 py-3 cursor-pointer transition-colors ${
                   slotId === s.id
-                    ? 'border-brand-500 bg-brand-50'
-                    : 'border-charcoal-200 bg-white hover:border-charcoal-400'
+                    ? 'border-kk-red bg-kk-pink-soft'
+                    : 'border-kk-line bg-white hover:border-kk-red/40'
                 }`}
               >
                 <span className="flex items-center gap-3">
@@ -392,11 +414,11 @@ export default function Checkout() {
                       setSlotId(s.id)
                       setErrors((e) => ({ ...e, slot: undefined }))
                     }}
-                    className="h-4 w-4 accent-[#e23b2e]"
+                    className="h-4 w-4 accent-[#C21E3C]"
                   />
-                  <span className="text-sm font-semibold text-charcoal-900">{s.label}</span>
+                  <span className="text-[13px] font-semibold text-kk-ink">{s.label}</span>
                 </span>
-                <span className="text-xs text-charcoal-500 tabular-nums">
+                <span className="text-[11px] text-kk-ink-2 tabular-nums">
                   {s.start_time.slice(0, 5)}–{s.end_time.slice(0, 5)}
                 </span>
               </label>
@@ -404,15 +426,15 @@ export default function Checkout() {
           </div>
         )}
         {slotsDemo && !slotsLoading && slots.length > 0 && (
-          <p className="text-xs text-charcoal-500">Demo slots — real slots load from your database once connected.</p>
+          <p className="text-xs text-kk-muted">Demo slots — real slots load from your database once connected.</p>
         )}
         {errors.slot && (
-          <p className="text-xs font-medium text-brand-600" role="alert">
+          <p className="text-xs font-semibold text-kk-red" role="alert">
             {errors.slot}
           </p>
         )}
 
-        <div className="border-t border-charcoal-100 pt-4">
+        <div className="border-t border-kk-line pt-3">
           <button
             type="button"
             onClick={runQuote}
@@ -422,28 +444,28 @@ export default function Checkout() {
             {quoteLoading ? 'Checking delivery…' : 'Check delivery availability'}
           </button>
           {quoteLoading && (
-            <p className="mt-2 text-xs text-charcoal-500 text-center" aria-live="polite">
+            <p className="mt-2 text-xs text-kk-muted text-center" aria-live="polite">
               Measuring actual driving distance from our shop…
             </p>
           )}
           {quoteError && (
-            <p className="mt-2 text-sm text-brand-600" role="alert">
+            <p className="mt-2 text-sm text-kk-red font-semibold" role="alert">
               {quoteError}
             </p>
           )}
           {quote && !quoteError && quoteServable && (
-            <div className="mt-3 rounded-xl bg-green-50 border border-green-200 p-3" role="status">
-              <p className="text-sm font-semibold text-green-800">
+            <div className="mt-3 rounded-kk-md bg-[#F0FAF3] border-[1.5px] border-[#CDEBD8] p-3" role="status">
+              <p className="text-sm font-bold text-kk-green-deep">
                 We deliver to you — {quote.distance_km} km, {formatMoney(quote.delivery_fee ?? 0)} delivery
               </p>
               {quote.formatted_address && (
-                <p className="mt-1 text-xs text-green-700">{quote.formatted_address}</p>
+                <p className="mt-1 text-xs text-kk-green-deep/80">{quote.formatted_address}</p>
               )}
             </div>
           )}
           {quote && !quoteError && !quoteServable && (
-            <div className="mt-3 rounded-xl bg-brand-50 border border-brand-200 p-3" role="alert">
-              <p className="text-sm font-semibold text-brand-700">
+            <div className="mt-3 rounded-kk-md bg-kk-pink-soft border-[1.5px] border-kk-pink p-3" role="alert">
+              <p className="text-sm font-bold text-kk-red-deep">
                 {quote.reason === 'out_of_radius'
                   ? 'Sorry — this location is beyond our 30 km delivery range.'
                   : quote.reason === 'geocode_failed'
@@ -456,32 +478,34 @@ export default function Checkout() {
       </section>
 
       {/* ---------- 5. order summary ---------- */}
-      <section className="bg-white rounded-2xl shadow-card p-4 sm:p-6 flex flex-col gap-3">
-        <h2 className="font-display font-semibold text-charcoal-900 flex items-center gap-2">
-          <span className="h-6 w-6 rounded-full bg-brand-500 text-white text-sm font-bold inline-flex items-center justify-center">5</span>
-          Order summary
+      <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-3">
+        <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
+          <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
+            5
+          </span>
+          Order <span className="text-kk-red">Summary</span>
         </h2>
-        <div className="flex flex-col divide-y divide-charcoal-100">
+        <div className="flex flex-col divide-y divide-kk-line">
           {items.map(({ product, weightG }) => (
             <div key={product.id} className="py-3 flex items-start justify-between gap-3">
               <div>
-                <p className="font-display font-semibold text-charcoal-900 text-sm">{product.name}</p>
-                <p className="text-xs text-charcoal-500">
+                <p className="font-display font-semibold text-kk-ink text-sm">{product.name}</p>
+                <p className="text-xs text-kk-muted">
                   {formatWeight(weightG)} × {formatMoney(product.price_per_kg)}/kg
                 </p>
               </div>
-              <span className="font-display font-bold text-charcoal-900 text-sm tabular-nums">
+              <span className="font-display font-bold text-kk-ink text-sm tabular-nums">
                 {formatMoney((product.price_per_kg * weightG) / 1000)}
               </span>
             </div>
           ))}
         </div>
-        <div className="flex flex-col gap-1.5 border-t border-charcoal-100 pt-3 text-sm">
-          <div className="flex justify-between text-charcoal-600">
+        <div className="flex flex-col gap-1.5 border-t border-kk-line pt-3 text-sm">
+          <div className="flex justify-between text-kk-ink-2 font-medium">
             <span>Subtotal ({formatWeight(totalWeightG)})</span>
             <span className="tabular-nums">{formatMoneyCompact(subtotal)}</span>
           </div>
-          <div className="flex justify-between text-charcoal-600">
+          <div className="flex justify-between text-kk-ink-2 font-medium">
             <span>
               Delivery {displayDistance != null ? `(${displayDistance} km)` : ''}
             </span>
@@ -489,20 +513,20 @@ export default function Checkout() {
               {displayFee != null ? formatMoney(displayFee) : '— verify address above'}
             </span>
           </div>
-          <div className="flex justify-between font-display font-bold text-charcoal-900 text-base pt-1">
+          <div className="flex justify-between font-display font-bold text-kk-ink text-base pt-1">
             <span>Total payable</span>
-            <span className="tabular-nums">{formatMoney(displayTotal)}</span>
+            <span className="tabular-nums text-kk-red-deep">{formatMoney(displayTotal)}</span>
           </div>
         </div>
-        <p className="text-xs text-charcoal-500">
+        <p className="text-xs text-kk-muted">
           The delivery fee is confirmed server-side from actual driving distance
           (₹8/km) when you place the order — this display is for your reference only.
         </p>
       </section>
 
       {orderError && (
-        <div className="rounded-xl bg-brand-50 border border-brand-200 p-3" role="alert">
-          <p className="text-sm text-brand-700">{orderError}</p>
+        <div className="rounded-kk-md bg-kk-pink-soft border-[1.5px] border-kk-pink p-3" role="alert">
+          <p className="text-sm text-kk-red-deep font-semibold">{orderError}</p>
         </div>
       )}
 
@@ -510,12 +534,34 @@ export default function Checkout() {
         type="button"
         onClick={placeOrder}
         disabled={flowState !== 'idle'}
-        className="btn-primary w-full min-h-[52px] text-base"
+        className="btn-primary w-full min-h-[52px] text-[14.5px]"
       >
-        {flowState === 'creating_order' ? 'Placing your order…' : 'Place order'}
+        {flowState === 'creating_order' ? (
+          'Placing your order…'
+        ) : (
+          <>
+            Submit Order &amp; Continue to Payment
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="5" y1="12" x2="19" y2="12" />
+              <polyline points="12 5 19 12 12 19" />
+            </svg>
+          </>
+        )}
       </button>
-      <p className="text-xs text-charcoal-500 text-center -mt-3">
-        After you place the order, you will go to the payment page to scan our
+      <p className="text-[10.5px] text-kk-muted text-center leading-[1.6] px-2">
+        On submit, your order is <b className="text-kk-red-deep">saved instantly</b> and the
+        complete details with your map location are sent to the store owner — no need to send
+        anything again. After you place the order, you will go to the payment page to scan our
         PhonePe QR and pay the exact amount. Your order is confirmed only after
         we verify the payment — nothing is charged automatically.
       </p>

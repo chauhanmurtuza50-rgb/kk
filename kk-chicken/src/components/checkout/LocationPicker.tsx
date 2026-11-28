@@ -100,7 +100,7 @@ export default function LocationPicker({ value, onChange, externalPoint }: Locat
 
   return (
     <div ref={containerRef} className="flex flex-col gap-2">
-      <div className="relative h-64 sm:h-72 rounded-xl overflow-hidden border border-charcoal-200">
+      <div className="relative h-64 sm:h-72 rounded-kk-md overflow-hidden border-[1.5px] border-kk-line bg-white">
         <MapContainer
           key={mapKey}
           center={DEFAULT_CENTER}
@@ -129,24 +129,36 @@ export default function LocationPicker({ value, onChange, externalPoint }: Locat
           )}
         </MapContainer>
         {!value && (
-          <p className="absolute inset-x-3 top-3 z-[500] rounded-lg bg-white/95 px-3 py-2 text-xs text-charcoal-700 shadow">
+          <p className="absolute inset-x-3 top-3 z-[500] rounded-lg bg-white/95 px-3 py-2 text-xs text-kk-ink-2 shadow-kk-sm">
             Tap your delivery spot on the map, or use the buttons below. Drag the pin to adjust.
           </p>
         )}
+        {/* approved mockup corner chip — the map itself is keyless OpenStreetMap;
+            no Google Maps key or billing is involved on the client */}
+        <span
+          className="absolute bottom-2 right-2.5 z-[500] bg-white/95 rounded-lg text-[8.5px] font-bold text-kk-muted px-2 py-1 tracking-[0.06em] shadow-kk-sm"
+          aria-hidden="true"
+        >
+          MAP PIN
+        </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={useMyLocation} disabled={geoLoading} className="btn-secondary text-sm">
-          {geoLoading ? 'Locating…' : 'Use my current location'}
+        <button type="button" onClick={useMyLocation} disabled={geoLoading} className="btn-secondary text-[12px] px-3.5 min-h-[40px]">
+          {geoLoading ? 'Locating…' : '📍 Use my current location'}
         </button>
         {value && (
-          <span className="text-xs text-charcoal-500 tabular-nums">
-            Pin: {value.lat.toFixed(5)}, {value.lng.toFixed(5)}
+          <span className="text-[11px] text-kk-green-deep font-bold inline-flex items-center gap-1.5">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="#1FA855" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M8.5 12.5 11 15l5-5.5" stroke="#fff" strokeWidth="2" fill="none" strokeLinecap="round" />
+            </svg>
+            Location pinned · {value.lat.toFixed(5)}, {value.lng.toFixed(5)}
           </span>
         )}
       </div>
       {geoError && (
-        <p className="text-sm text-brand-600" role="alert">
+        <p className="text-sm text-kk-red font-semibold" role="alert">
           {geoError}
         </p>
       )}
