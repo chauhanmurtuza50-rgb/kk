@@ -66,7 +66,7 @@ export async function geocodeAddress(
 ): Promise<GeocodeResult | null> {
   const query = [parts.house, parts.street, parts.landmark, parts.pincode]
     .filter(Boolean)
-    .map((p) => p.trim())
+    .map((p) => (p ?? "").trim())
     .join(', ')
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json')
   url.searchParams.set('address', query)
@@ -104,6 +104,114 @@ export async function reverseGeocode(
     lng,
     place_id: String(first.place_id ?? ''),
     formatted_address: String(first.formatted_address ?? ''),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Keyless OpenStreetMap fallbacks (PROD FIX).
+//
+// WHY: the customer map picker is already keyless (Leaflet + OSM tiles), but
+// the quote pipeline used to HARD-depend on Google. When GOOGLE_MAPS_API_KEY
+// is invalid/restricted for server-side calls (REQUEST_DENIED, API not
+// enabled, referrer-restricted web key), EVERY pin was rejected as
+// 'geocode_failed' — checkout became unusable although the pin is valid.
+//
+// FIX: Google stays FIRST (unchanged behaviour when the key works); these
+// keyless OSM services are used only when the Google call fails. Delivery
+// rules are untouched: OSRM returns ACTUAL road driving distance (never
+// straight-line), the 30 km radius + ₹/km fee logic in rules.ts is unchanged.
+// Nominatim usage policy: low volume + identifying User-Agent ( honoured).
+// ---------------------------------------------------------------------------
+
+const OSM_TIMEOUT_MS = 8_000
+const OSM_UA = 'KK-Chicken-Delivery/1.0 (https://kk-chicken.vercel.app)'
+
+/** Reverse geocode via OSM Nominatim — same shape as reverseGeocode(). */
+export async function osmReverseGeocode(
+  lat: number,
+  lng: number,
+): Promise<GeocodeResult | null> {
+  try {
+    const url = new URL('https://nominatim.openstreetmap.org/reverse')
+    url.searchParams.set('format', 'jsonv2')
+    url.searchParams.set('lat', String(lat))
+    url.searchParams.set('lon', String(lng))
+    url.searchParams.set('addressdetails', '0')
+    const res = await fetch(url, {
+      headers: { 'User-Agent': OSM_UA },
+      signal: AbortSignal.timeout(OSM_TIMEOUT_MS),
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    const display = typeof data?.display_name === 'string' ? data.display_name : ''
+    if (!display) return null
+    return {
+      lat,
+      lng,
+      place_id: `osm:${String(data.place_id ?? '0')}`,
+      formatted_address: display,
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Forward geocode via OSM Nominatim — same shape as geocodeAddress(). */
+export async function osmGeocodeAddress(
+  parts: { house: string; street: string; landmark?: string; pincode: string },
+): Promise<GeocodeResult | null> {
+  try {
+    const query = [parts.house, parts.street, parts.landmark, parts.pincode]
+      .filter(Boolean)
+      .map((p) => (p ?? "").trim())
+      .join(', ')
+    const url = new URL('https://nominatim.openstreetmap.org/search')
+    url.searchParams.set('q', query)
+    url.searchParams.set('format', 'jsonv2')
+    url.searchParams.set('limit', '1')
+    url.searchParams.set('countrycodes', 'in')
+    const res = await fetch(url, {
+      headers: { 'User-Agent': OSM_UA },
+      signal: AbortSignal.timeout(OSM_TIMEOUT_MS),
+    })
+    if (!res.ok) return null
+    const data = await res.json()
+    const first = Array.isArray(data) ? data[0] : null
+    const lat = Number(first?.lat)
+    const lng = Number(first?.lon)
+    if (!first || !Number.isFinite(lat) || !Number.isFinite(lng)) return null
+    return {
+      lat,
+      lng,
+      place_id: `osm:${String(first.place_id ?? '0')}`,
+      formatted_address: String(first.display_name ?? query),
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Actual road driving distance via OSRM (OpenStreetMap routing) — the keyless
+ * counterpart of routesDrivingDistanceKm(). Same contract: metres → km, null
+ * when no road route is found. NEVER straight-line.
+ */
+export async function osrmDrivingDistanceKm(
+  origin: { lat: number; lng: number },
+  destination: { lat: number; lng: number },
+): Promise<number | null> {
+  try {
+    const coords = `${origin.lng},${origin.lat};${destination.lng},${destination.lat}`
+    const url = new URL(`https://router.project-osrm.org/route/v1/driving/${coords}`)
+    url.searchParams.set('overview', 'false')
+    const res = await fetch(url, { signal: AbortSignal.timeout(OSM_TIMEOUT_MS) })
+    if (!res.ok) return null
+    const data = await res.json()
+    const meters = data?.routes?.[0]?.distance
+    if (data?.code !== 'Ok' || typeof meters !== 'number' || meters <= 0) return null
+    return Math.round((meters / 1000) * 100) / 100
+  } catch {
+    return null
   }
 }
 
@@ -241,7 +349,11 @@ export async function resolveDelivery(
       }
       return { ...cached, formatted_address: formattedAddress }
     }
-    const rev = await reverseGeocode(destination.lat, destination.lng, apiKey)
+    // PROD FIX: Google first, keyless OSM fallback — a broken/restricted API
+    // key must no longer reject a valid Leaflet/OSM map pin.
+    const rev =
+      (await reverseGeocode(destination.lat, destination.lng, apiKey)) ??
+      (await osmReverseGeocode(destination.lat, destination.lng))
     if (!rev) {
       const failure: Omit<DeliveryResolution, 'cached'> = {
         status: 'geocode_failed',
@@ -261,7 +373,10 @@ export async function resolveDelivery(
     quoteKey = await addressQuoteKey(input.address)
     const cached = await readCache(admin, quoteKey)
     if (cached) return { ...cached, formatted_address: cached.formatted_address }
-    const geo = await geocodeAddress(input.address, apiKey)
+    // PROD FIX: same Google-first + OSM-fallback contract as pin mode.
+    const geo =
+      (await geocodeAddress(input.address, apiKey)) ??
+      (await osmGeocodeAddress(input.address))
     if (!geo) {
       const failure: Omit<DeliveryResolution, 'cached'> = {
         status: 'geocode_failed',
@@ -282,7 +397,11 @@ export async function resolveDelivery(
     throw new Error('invalid_input')
   }
 
-  const km = await routesDrivingDistanceKm(origin, destination, apiKey)
+  // PROD FIX: Google Routes first, keyless OSRM fallback — same actual-road
+  // distance semantics, so the 30 km radius + ₹/km fee rules are untouched.
+  const km =
+    (await routesDrivingDistanceKm(origin, destination, apiKey)) ??
+    (await osrmDrivingDistanceKm(origin, destination))
   if (km === null) {
     const failure: Omit<DeliveryResolution, 'cached'> = {
       status: 'route_not_found',

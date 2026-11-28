@@ -23,3 +23,4 @@ npm-debug.log*
 # Supabase local state
 supabase/.branches
 supabase/.temp
+deno.lock
