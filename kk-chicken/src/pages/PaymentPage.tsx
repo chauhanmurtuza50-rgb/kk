@@ -98,7 +98,12 @@ export default function PaymentPage() {
     return <Navigate to="/" replace />
   }
 
-  const qrUrl = (import.meta.env.VITE_OWNER_UPI_QR_URL as string | undefined)?.trim() ?? ''
+  // Owner's real PhonePe QR: VITE_OWNER_UPI_QR_URL overrides when set;
+  // otherwise the ORIGINAL owner-provided QR shipped with the site at
+  // public/images/owner-upi-qr.jpg (served from the same domain) is used.
+  const qrUrl =
+    (import.meta.env.VITE_OWNER_UPI_QR_URL as string | undefined)?.trim() ||
+    '/images/owner-upi-qr.jpg'
   const { whatsapp, phone } = displayPhone()
   const waUrl = whatsappChatUrl(
     `Hello KK Chicken, I have paid ₹${receipt.total} for order ${maskOrderNumber(receipt.order_number)}.`,
