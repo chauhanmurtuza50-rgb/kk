@@ -36,4 +36,4 @@ jobs:
             echo "::error::SUPABASE_ACCESS_TOKEN secret is missing. Add it in repo Settings > Secrets and variables > Actions."
             exit 1
           fi
-          supabase functions deploy quote-delivery --project-ref rrbhdaudfelqflynyrsn
+          supabase functions deploy quote-delivery --project-ref rrbhdaudfelqflynyrsn --yes
