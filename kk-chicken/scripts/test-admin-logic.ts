@@ -133,13 +133,18 @@ console.log('— delivery charges validation (FINAL corrections) —')
   check('letter radius rejected', !validateDeliveryRadius('thirty').ok)
 }
 
-console.log('— area validation (M6 §6) —')
+console.log('— area validation (PINCODE FLOW — name + pincode + charge required) —')
 {
-  check('area valid without pincode', validateAreaInput('Kalyan', '').ok)
-  check('pincode optional → null', validateAreaInput('Kalyan', '').value?.pincode === null)
-  check('6-digit pincode valid', validateAreaInput('Kalyan', '421301').ok)
-  check('5-digit pincode rejected', !validateAreaInput('Kalyan', '42130').ok)
-  check('empty name rejected', !validateAreaInput('', '421301').ok)
+  const ok = validateAreaInput('Narpoli', '421305', '40')
+  check('area + pincode + charge accepted', ok.ok && ok.value?.pincode === '421305' && ok.value?.delivery_charge === 40)
+  check('5-digit pincode rejected', !validateAreaInput('Kalyan', '42130', '40').ok)
+  check('empty pincode rejected', !validateAreaInput('Kalyan', '', '40').ok)
+  check('empty name rejected', !validateAreaInput('', '421301', '40').ok)
+  check('missing charge rejected', !validateAreaInput('Kalyan', '421301', '').ok)
+  check('negative charge rejected', !validateAreaInput('Kalyan', '421301', '-2').ok)
+  check('charge above cap rejected', !validateAreaInput('Kalyan', '421301', '501').ok)
+  check('zero charge valid (free delivery)', validateAreaInput('Kalyan', '421301', '0').ok)
+  check('2-decimal charge valid', validateAreaInput('Kalyan', '421301', '49.50').value?.delivery_charge === 49.5)
 }
 
 console.log('— dashboard summary —')

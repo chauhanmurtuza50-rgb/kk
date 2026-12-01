@@ -1,17 +1,20 @@
 /**
- * M3 pure-logic tests — run with: bun scripts/test-checkout-logic.ts
+ * M3 pure-logic tests — run with: npx tsx scripts/test-checkout-logic.ts
  * Tests the EXACT server rule code (supabase/functions/_lib/rules.ts)
  * plus the client-mirrored validators in src/lib/checkoutValidation.ts.
+ *
+ * PINCODE FLOW: geocoding/radius helpers are gone; the delivery charge is the
+ * admin-configured delivery_areas.delivery_charge selected by selectDeliveryArea.
  */
 import {
-  addressQuoteKey,
-  deliveryFeeForDistance,
+  composeDeliveryAddressSafe,
   generateOrderNumber,
-  isWithinRadius,
-  pinQuoteKey,
+  normalizePincode,
+  selectDeliveryArea,
   todayIst,
   validateAndPriceItems,
   validateCustomerInput,
+  type AreaRow,
   type ProductRow,
 } from '../supabase/functions/_lib/rules.ts'
 
@@ -95,45 +98,80 @@ console.log('— FINAL weight rules (server) —')
   check('out-of-stock rejected', 'error' in r10)
 }
 
-console.log('— delivery fee rounding (owner examples) —')
-check('6.5 km → ₹52', deliveryFeeForDistance(6.5) === 52)
-check('7.3 km → ₹58', deliveryFeeForDistance(7.3) === 58)
-check('7.5 km → ₹60', deliveryFeeForDistance(7.5) === 60)
-check('30 km within radius', isWithinRadius(30))
-check('30.01 km rejected', !isWithinRadius(30.01))
+console.log('— pincode normalization —')
+check('valid pincode kept', normalizePincode(' 421301 ') === '421301')
+check('5 digits rejected', normalizePincode('42130') === null)
+check('7 digits rejected', normalizePincode('4213011') === null)
+check('non-numeric rejected', normalizePincode('42130A') === null)
+check('non-string rejected', normalizePincode(421301) === null)
 
-console.log('— quote cache keys —')
-check('pin key ~11 m grid', pinQuoteKey(19.23001, 73.12001) === pinQuoteKey(19.23004, 73.12004))
-check(
-  'different pins differ',
-  pinQuoteKey(19.2301, 73.1201) !== pinQuoteKey(19.2401, 73.1201),
-)
+console.log('— selectDeliveryArea (server-authoritative charge) —')
+const AREAS: AreaRow[] = [
+  { id: 'area-1', area_name: 'Narpoli', pincode: '421305', is_active: true, delivery_charge: 40 },
+  { id: 'area-2', area_name: 'Kalyan West', pincode: '421301', is_active: true, delivery_charge: 49.5 },
+  { id: 'area-3', area_name: 'Old Town', pincode: '421300', is_active: false, delivery_charge: 30 },
+  { id: 'area-4', area_name: 'Unpriced', pincode: '421306', is_active: true, delivery_charge: null },
+  { id: 'area-5', area_name: 'Kalyan (old row)', pincode: '421301', is_active: false, delivery_charge: 60 },
+]
 {
-  const k1 = await addressQuoteKey({ house: 'Flat 3', street: 'MG Road', pincode: '421302' })
-  const k2 = await addressQuoteKey({ house: 'flat 3', street: 'MG  Road ', pincode: '421302' })
-  check('address key normalizes case/whitespace', k1 === k2)
+  const hit = selectDeliveryArea(AREAS, '421305')
+  check('enabled pincode with charge → matched', hit?.id === 'area-1' && Number(hit.delivery_charge) === 40)
+  const hit2 = selectDeliveryArea(AREAS, '421301')
+  check(
+    'disabled duplicate row never selected (no conflicting charge)',
+    hit2?.id === 'area-2' && Number(hit2.delivery_charge) === 49.5,
+  )
+  check('disabled area rejected', selectDeliveryArea(AREAS, '421300') === null)
+  check('unsupported pincode rejected', selectDeliveryArea(AREAS, '400001') === null)
+  check('unpriced active area rejected', selectDeliveryArea(AREAS, '421306') === null)
+  check('invalid pincode format rejected', selectDeliveryArea(AREAS, '42130') === null)
+  check('client-supplied fee never used (fee comes from the row)', Number(hit?.delivery_charge) === 40)
 }
 
-console.log('— customer input validation —')
+console.log('— customer input validation (pincode flow, no GPS) —')
 {
   const valid = {
     customer_name: 'Rahul Sharma',
     customer_phone: '9876543210',
     house: 'Flat 3, Shanti Nivas',
     street: 'MG Road, Kalyan West',
+    area: 'Narpoli',
+    city: 'Bhiwandi',
+    state: 'Maharashtra',
     landmark: '',
     pincode: '421301',
-    pin: { lat: 19.2403, lng: 73.1305 },
     delivery_slot_id: '33333333-3333-3333-3333-333333333333',
   }
   check('valid input accepted', !('error' in validateCustomerInput(valid)))
   check('bad phone rejected', 'error' in validateCustomerInput({ ...valid, customer_phone: '12345' }))
   check('bad name rejected', 'error' in validateCustomerInput({ ...valid, customer_name: 'R' }))
   check('bad pincode rejected', 'error' in validateCustomerInput({ ...valid, pincode: '42' }))
-  check(
-    'out-of-India pin rejected',
-    'error' in validateCustomerInput({ ...valid, pin: { lat: 51.5, lng: -0.12 } }),
-  )
+  check('missing area rejected', 'error' in validateCustomerInput({ ...valid, area: '' }))
+  check('missing city rejected', 'error' in validateCustomerInput({ ...valid, city: '' }))
+  check('missing state rejected', 'error' in validateCustomerInput({ ...valid, state: '' }))
+  check('GPS pin is NOT part of the input contract', !('pin' in validateCustomerInput(valid)))
+}
+
+console.log('— composed delivery address (typed, no geocoding) —')
+{
+  const addr = composeDeliveryAddressSafe({
+    house: 'Shop 12, Global Complex',
+    street: 'Vitthal Nagar',
+    area: 'Narpoli',
+    city: 'Bhiwandi',
+    state: 'Maharashtra',
+    landmark: 'Near petrol pump',
+    pincode: '421305',
+  })
+  check('house included', addr.includes('Shop 12, Global Complex'))
+  check('area included', addr.includes('Area: Narpoli'))
+  check('city + state included', addr.includes('Bhiwandi') && addr.includes('Maharashtra'))
+  check('landmark included', addr.includes('Landmark: Near petrol pump'))
+  check('pincode included', addr.endsWith('PIN 421305'))
+  const noLandmark = composeDeliveryAddressSafe({
+    house: 'A', street: 'B', area: '', city: 'C', state: 'D', landmark: '', pincode: '421305',
+  })
+  check('empty area/landmark parts skipped', !noLandmark.includes('Area:') && !noLandmark.includes('Landmark:'))
 }
 
 console.log('— order id + date —')
@@ -172,11 +210,13 @@ console.log('— client mirror parity —')
     'client/server weight constants match',
     client.MIN_PER_PRODUCT_G === 1000 &&
       client.MAX_PER_PRODUCT_G === 30000 &&
-      client.MAX_CART_G === 30000 &&
-      client.DELIVERY_FEE_PER_KM === 8 &&
-      client.MAX_DELIVERY_KM === 30,
+      client.MAX_CART_G === 30000,
   )
-  check('client fee estimate matches server', client.estimateDeliveryFee(7.3) === 58)
+  check('client pincode validator rejects bad formats', client.validatePincode('42') !== undefined)
+  check('client area validator requires area', client.validateArea('') !== undefined)
+  check('client city validator requires city', client.validateCity('') !== undefined)
+  check('client state validator requires state', client.validateState('') !== undefined)
+  check('map-based helpers removed from client', !('estimateDeliveryFee' in client) && !('validatePin' in client))
 }
 
 console.log(`\n${passed} passed, ${failed} failed`)

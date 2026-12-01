@@ -13,15 +13,17 @@
  *  - end_time > start_time and max_orders >= 1 are enforced (same rules as
  *    the DB constraints in 0001_schema.sql).
  *
- * Areas (v3.2): a display-only EXAMPLE list, never a whitelist — eligibility
- * always comes from the live Google driving-distance check, so adding,
- * renaming or disabling areas is safe by design.
+ * Areas (PINCODE FLOW): the admin-configured coverage list — an area is
+ * orderable only when ACTIVE with a 6-digit pincode and a configured
+ * delivery_charge. Deletes are blocked by the orders FK, so history is safe;
+ * disabling removes an area from checkout without breaking past orders.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   createArea,
   createSlot,
+  deleteArea,
   fetchAdminAreas,
   fetchAdminSlots,
   fetchSlotBookings,
@@ -161,9 +163,12 @@ export default function Delivery() {
   const [areas, setAreas] = useState<DeliveryArea[]>([])
   const [areaName, setAreaName] = useState('')
   const [areaPin, setAreaPin] = useState('')
+  const [areaCharge, setAreaCharge] = useState('')
   const [areaError, setAreaError] = useState<string | null>(null)
   const [areaBusy, setAreaBusy] = useState(false)
   const [areaDialog, setAreaDialog] = useState<{ area: DeliveryArea; nextActive: boolean } | null>(null)
+  const [areaEdit, setAreaEdit] = useState<DeliveryArea | null>(null)
+  const [areaDelete, setAreaDelete] = useState<DeliveryArea | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -307,23 +312,60 @@ export default function Delivery() {
 
   // areas actions
   function submitAddArea() {
-    const check = validateAreaInput(areaName, areaPin)
+    const check = validateAreaInput(areaName, areaPin, areaCharge)
     if (!check.ok || !check.value) {
       setAreaError(check.error)
       return
     }
     setAreaError(null)
     setAreaBusy(true)
-    void createArea(check.value.area_name, check.value.pincode).then((res) => {
+    void createArea(check.value.area_name, check.value.pincode!, check.value.delivery_charge).then((res) => {
       setAreaBusy(false)
       if (res.ok) {
         setAreas((prev) => [...prev, res.data].sort((a, b) => a.area_name.localeCompare(b.area_name)))
-        setNotice(`Area “${res.data.area_name}” added.`)
+        setNotice(
+          `Area “${res.data.area_name}” added — pincode ${res.data.pincode}, charge ₹${res.data.delivery_charge}.`,
+        )
         setAreaName('')
         setAreaPin('')
+        setAreaCharge('')
       } else {
         setAreaError(res.error)
       }
+    })
+  }
+
+  function submitAreaEdit(
+    area: DeliveryArea,
+    values: { area_name: string; pincode: string; delivery_charge: number },
+  ) {
+    setAreaBusy(true)
+    void updateArea(area.id, values).then((res) => {
+      setAreaBusy(false)
+      if (res.ok) {
+        setAreas((prev) => prev.map((a) => (a.id === res.data.id ? res.data : a)))
+        setNotice(
+          `Area “${res.data.area_name}” saved — pincode ${res.data.pincode}, charge ₹${res.data.delivery_charge}. New orders use the new charge immediately.`,
+        )
+        setAreaEdit(null)
+      } else {
+        setAreaError(res.error)
+      }
+    })
+  }
+
+  function confirmAreaDelete() {
+    if (!areaDelete) return
+    setAreaBusy(true)
+    void deleteArea(areaDelete.id).then((res) => {
+      setAreaBusy(false)
+      if (res.ok) {
+        setAreas((prev) => prev.filter((a) => a.id !== areaDelete.id))
+        setNotice(`Area “${areaDelete.area_name}” deleted. Past orders are unaffected.`)
+      } else {
+        setAreaError(res.error)
+      }
+      setAreaDelete(null)
     })
   }
 
@@ -339,11 +381,83 @@ export default function Delivery() {
       setAreaDialog(null)
       if (res.ok) {
         setAreas((prev) => prev.map((a) => (a.id === res.data.id ? res.data : a)))
-        setNotice(`Area “${res.data.area_name}” is now ${res.data.is_active ? 'shown' : 'hidden'} on the storefront.`)
+        setNotice(`Area “${res.data.area_name}” is now ${res.data.is_active ? 'orderable' : 'disabled'} (pincode ${res.data.pincode ?? '—'}).`)
       } else {
         setAreaError(res.error)
       }
     })
+  }
+
+  /** Add / edit form for one delivery area (name + pincode + charge). */
+  function AreaForm({
+    initial,
+    submitLabel,
+    onSubmit,
+    onCancel,
+    busy,
+  }: {
+    initial?: { area_name: string; pincode: string; delivery_charge: number | null }
+    submitLabel: string
+    onSubmit: (v: { area_name: string; pincode: string; delivery_charge: number }) => void
+    onCancel: () => void
+    busy: boolean
+  }) {
+    const [name, setName] = useState(initial?.area_name ?? '')
+    const [pin, setPin] = useState(initial?.pincode ?? '')
+    const [charge, setCharge] = useState(initial?.delivery_charge != null ? String(initial.delivery_charge) : '')
+    const [error, setError] = useState<string | null>(null)
+    return (
+      <div className="space-y-2">
+        <div className="flex gap-2">
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Area name"
+            className="min-h-[44px] flex-1 rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
+          />
+          <input
+            type="text"
+            inputMode="numeric"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            placeholder="Pincode"
+            maxLength={6}
+            className="min-h-[44px] w-32 rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
+          />
+        </div>
+        <input
+          type="text"
+          inputMode="decimal"
+          value={charge}
+          onChange={(e) => setCharge(e.target.value)}
+          placeholder="Delivery charge in ₹ (0 = free)"
+          className="min-h-[44px] w-full rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
+        />
+        {error && <p className="text-xs font-semibold text-red-700">{error}</p>}
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="btn-primary flex-1"
+            disabled={busy}
+            onClick={() => {
+              const check = validateAreaInput(name, pin, charge)
+              if (!check.ok || !check.value) {
+                setError(check.error)
+                return
+              }
+              setError(null)
+              onSubmit(check.value)
+            }}
+          >
+            {submitLabel}
+          </button>
+          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    )
   }
 
   if (loading) return <Spinner label="Loading delivery settings…" />
@@ -457,27 +571,73 @@ export default function Delivery() {
 
       {/* ------------------------------------------------ areas --------- */}
       <section className="rounded-2xl bg-white p-4 shadow-card">
-        <h2 className="font-display text-base font-bold text-charcoal-900">Delivery areas</h2>
+        <h2 className="font-display text-base font-bold text-charcoal-900">Delivery areas &amp; charges</h2>
         <p className="mt-1 text-xs leading-relaxed text-charcoal-500">
-          Display-only examples for the storefront (“For example: …”). This is NOT a delivery
-          whitelist — any address within 30 KM driving distance is served, whether listed here or not.
+          Pincode-based coverage: a customer can order only when an ACTIVE area
+          matches their 6-digit pincode, and the charge below is applied
+          server-side at order time. Changing a charge affects NEW orders only.
         </p>
         <ul className="mt-3 divide-y divide-charcoal-100">
           {areas.map((a) => (
-            <li key={a.id} className="flex items-center justify-between gap-2 py-2.5">
-              <div>
-                <p className="text-sm font-semibold text-charcoal-900">
-                  {a.area_name}
-                  {a.pincode ? <span className="text-charcoal-500"> · {a.pincode}</span> : null}
-                </p>
+            <li key={a.id} className="py-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-charcoal-900">
+                    {a.area_name}
+                    {a.pincode ? <span className="text-charcoal-500"> · PIN {a.pincode}</span> : null}
+                  </p>
+                  <p className="text-xs text-charcoal-500">
+                    {a.delivery_charge != null ? (
+                      <>Delivery charge: ₹{a.delivery_charge}</>
+                    ) : (
+                      <span className="text-amber-700">
+                        No charge set — this area is NOT orderable yet. Edit to set pincode + charge.
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <span
+                  className={`inline-block shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                    a.is_active ? 'bg-green-100 text-green-800' : 'bg-charcoal-100 text-charcoal-600'
+                  }`}
+                >
+                  {a.is_active ? 'Active' : 'Off'}
+                </span>
               </div>
-              <button
-                type="button"
-                className="btn-secondary !min-h-[36px] !px-3 text-xs"
-                onClick={() => toggleArea(a)}
-              >
-                {a.is_active ? 'Hide' : 'Show'}
-              </button>
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary !min-h-[36px] flex-1 !px-2 text-xs"
+                  onClick={() => setAreaEdit(areaEdit?.id === a.id ? null : a)}
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary !min-h-[36px] flex-1 !px-2 text-xs"
+                  onClick={() => toggleArea(a)}
+                >
+                  {a.is_active ? 'Disable' : 'Enable'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary !min-h-[36px] flex-1 !px-2 text-xs text-red-700"
+                  onClick={() => setAreaDelete(a)}
+                >
+                  Delete
+                </button>
+              </div>
+              {areaEdit?.id === a.id && (
+                <div className="mt-3 rounded-xl border border-charcoal-100 bg-cream p-3">
+                  <AreaForm
+                    initial={{ area_name: a.area_name, pincode: a.pincode ?? '', delivery_charge: a.delivery_charge }}
+                    submitLabel="Save changes"
+                    onSubmit={(v) => submitAreaEdit(a, v)}
+                    onCancel={() => setAreaEdit(null)}
+                    busy={areaBusy}
+                  />
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -495,11 +655,19 @@ export default function Delivery() {
               inputMode="numeric"
               value={areaPin}
               onChange={(e) => setAreaPin(e.target.value)}
-              placeholder="PIN (optional)"
+              placeholder="Pincode (6 digits)"
               maxLength={6}
-              className="min-h-[44px] w-32 rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
+              className="min-h-[44px] w-36 rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
             />
           </div>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={areaCharge}
+            onChange={(e) => setAreaCharge(e.target.value)}
+            placeholder="Delivery charge in ₹ (e.g. 40; 0 = free)"
+            className="min-h-[44px] w-full rounded-xl border border-charcoal-200 px-3 text-sm focus:border-brand-400"
+          />
           {areaError && <p className="text-xs font-semibold text-red-700">{areaError}</p>}
           <button type="button" className="btn-secondary w-full" onClick={submitAddArea} disabled={areaBusy}>
             {areaBusy ? 'Adding…' : 'Add area'}
@@ -566,21 +734,40 @@ export default function Delivery() {
 
       <ConfirmDialog
         open={areaDialog !== null}
-        title={areaDialog?.nextActive ? 'Show this area?' : 'Hide this area?'}
+        title={areaDialog?.nextActive ? 'Enable this area?' : 'Disable this area?'}
         body={
           areaDialog ? (
             <p>
               {areaDialog.nextActive
-                ? `“${areaDialog.area.area_name}” will appear in the storefront delivery examples.`
-                : `“${areaDialog.area.area_name}” will be hidden from the storefront examples. Delivery eligibility is not affected either way.`}
+                ? `“${areaDialog.area.area_name}” becomes orderable again for pincode ${areaDialog.area.pincode ?? '—'}.`
+                : `“${areaDialog.area.area_name}” stops accepting NEW orders (pincode ${areaDialog.area.pincode ?? '—'} becomes unavailable at checkout). Past orders are unaffected.`}
             </p>
           ) : null
         }
-        confirmLabel={areaDialog?.nextActive ? 'Show' : 'Hide'}
+        confirmLabel={areaDialog?.nextActive ? 'Enable' : 'Disable'}
         destructive={areaDialog ? !areaDialog.nextActive : false}
         busy={areaBusy}
         onConfirm={confirmAreaToggle}
         onCancel={() => setAreaDialog(null)}
+      />
+
+      <ConfirmDialog
+        open={areaDelete !== null}
+        title="Delete this area?"
+        body={
+          areaDelete ? (
+            <p>
+              “{areaDelete.area_name}” (pincode {areaDelete.pincode ?? '—'}) will be removed from
+              delivery coverage. If past orders reference this area, the delete is blocked and
+              nothing changes — you can disable it instead. This cannot be undone.
+            </p>
+          ) : null
+        }
+        confirmLabel="Delete area"
+        destructive
+        busy={areaBusy}
+        onConfirm={confirmAreaDelete}
+        onCancel={() => setAreaDelete(null)}
       />
     </div>
   )

@@ -14,7 +14,9 @@
  *                        payment_status / razorpay_* / totals never written)
  *      products        → price_per_kg OR is_active
  *      delivery_slots  → label/times/capacity/is_active/sort_order
- *      delivery_areas  → area_name/pincode/is_active/note (display-only list)
+ *      delivery_areas  → area_name/pincode/is_active/note/delivery_charge
+ *                        (pincode coverage + admin-configured charge; delete
+ *                        blocked by FK when orders reference the area)
  *      store_settings  → is_open/order_cutoff_minutes/owner_display_phone/
  *                        delivery_fee_rate_per_km/max_delivery_radius_km
  *                        (whitelist in adminLogic.STORE_SETTINGS_WRITABLE_COLUMNS;
@@ -274,11 +276,15 @@ export async function fetchAdminAreas(): Promise<AdminResult<DeliveryArea[]>> {
   return { ok: true, data: (data ?? []) as DeliveryArea[] }
 }
 
-export async function createArea(areaName: string, pincode: string | null): Promise<AdminResult<DeliveryArea>> {
+export async function createArea(
+  areaName: string,
+  pincode: string,
+  deliveryCharge: number,
+): Promise<AdminResult<DeliveryArea>> {
   if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
   const { data, error } = await supabase
     .from('delivery_areas')
-    .insert({ area_name: areaName, pincode, is_active: true })
+    .insert({ area_name: areaName, pincode, delivery_charge: deliveryCharge, is_active: true })
     .select('*')
     .single()
   if (error) return { ok: false, error: dbError('Adding the area', error) }
@@ -287,7 +293,7 @@ export async function createArea(areaName: string, pincode: string | null): Prom
 
 export async function updateArea(
   id: string,
-  patch: Partial<Pick<DeliveryArea, 'area_name' | 'pincode' | 'is_active' | 'note'>>,
+  patch: Partial<Pick<DeliveryArea, 'area_name' | 'pincode' | 'is_active' | 'note' | 'delivery_charge'>>,
 ): Promise<AdminResult<DeliveryArea>> {
   if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
   const { data, error } = await supabase
@@ -298,6 +304,28 @@ export async function updateArea(
     .single()
   if (error) return { ok: false, error: dbError('Saving the area', error) }
   return { ok: true, data: data as DeliveryArea }
+}
+
+/**
+ * Delete an area row. SAFE by design: orders reference delivery_areas via the
+ * area_id FK (ON DELETE nothing), so an area with past orders CANNOT be
+ * deleted — Postgres rejects it and the owner is told to disable it instead.
+ * Historical orders and addresses are never damaged.
+ */
+export async function deleteArea(id: string): Promise<AdminResult<true>> {
+  if (!isSupabaseConfigured) return { ok: false, error: 'Supabase is not configured.' }
+  const { error } = await supabase.from('delivery_areas').delete().eq('id', id)
+  if (error) {
+    if (error.code === '23503' || error.message.includes('foreign key')) {
+      return {
+        ok: false,
+        error:
+          'This area has past orders, so it cannot be deleted. Disable it instead — history stays intact.',
+      }
+    }
+    return { ok: false, error: dbError('Deleting the area', error) }
+  }
+  return { ok: true, data: true }
 }
 
 // ---------------------------------------------------------------------------

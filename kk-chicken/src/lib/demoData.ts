@@ -48,10 +48,11 @@ export const DEMO_PRODUCTS: Product[] = [
 ]
 
 export const DEMO_AREAS: DeliveryArea[] = [
-  // Owner FINAL rule: locality names are EXAMPLES only — never a whitelist.
-  // Eligibility is decided solely by actual driving road distance <= 30 KM.
-  { id: 'demo-area-1', area_name: 'Kalyan', pincode: null, is_active: true, note: null },
-  { id: 'demo-area-2', area_name: 'Thane', pincode: null, is_active: true, note: null },
+  // PINCODE FLOW: areas are the admin-configured coverage list. In preview
+  // mode there is no backend, so these structural placeholders carry no
+  // charges (delivery_charge: null = not orderable) — never fake prices.
+  { id: 'demo-area-1', area_name: 'Kalyan', pincode: null, is_active: true, note: null, delivery_charge: null },
+  { id: 'demo-area-2', area_name: 'Thane', pincode: null, is_active: true, note: null, delivery_charge: null },
 ]
 
 /**

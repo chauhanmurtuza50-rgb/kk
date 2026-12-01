@@ -7,13 +7,15 @@ import { isSupabaseConfigured } from '@/lib/supabaseClient'
 import { createOrder, quoteDelivery } from '@/lib/edgeFunctions'
 import {
   trimAddress,
+  validateArea,
+  validateCity,
   validateHouse,
   validateLandmark,
   validateName,
   validatePhone,
-  validatePin,
   validatePincode,
   validateSlotId,
+  validateState,
   validateStreet,
   type FieldErrors,
 } from '@/lib/checkoutValidation'
@@ -24,22 +26,20 @@ import type {
   QuoteDeliveryResponse,
 } from '@/types/domain'
 import Field from '@/components/checkout/Field'
-import LocationPicker from '@/components/checkout/LocationPicker'
 
 /**
- * M3 + Business workflow v4 — guest checkout, manual PhonePe QR payment.
+ * M3 + Business workflow v5 — guest checkout, manual PhonePe QR payment.
  * NO signup / login / customer account / password is ever created (owner rule
  * §1): customer details are stored WITH the order (orders table), never as a
  * reusable profile.
  *
- * Restyled to the APPROVED mockup design (04-checkout.html): app bar with
- * step indicator + progress bar, soft cards, red-accent labels, map card.
- *
- * Security model (§7) — UNCHANGED:
- *  - the browser sends ONLY product ids + weights + contact/address fields;
- *  - delivery fee & distance come from the `quote-delivery` edge function
- *    for DISPLAY only — `create-order` re-geocodes/re-routes and re-prices
- *    everything authoritatively;
+ * PINCODE DELIVERY (owner product decision — the map/GPS flow is removed):
+ *  - the customer types the complete address (house, street, area, city,
+ *    state, pincode, optional landmark) — no GPS permission, no map picker;
+ *  - the delivery charge for the pincode comes from the admin-configured
+ *    `delivery_areas` table via the `quote-delivery` edge function, for
+ *    DISPLAY only — `create-order` re-checks the area and charges the
+ *    server-side admin value authoritatively;
  *  - nothing here trusts client math for money.
  *
  * Manual payment workflow (NO online checkout on this page):
@@ -47,8 +47,7 @@ import LocationPicker from '@/components/checkout/LocationPicker'
  *     pending_payment / unpaid;
  *  2. `create-order` itself notifies the owner's Telegram bot
  *     (@KKChickenOrdersBot) with the complete order details — contact,
- *     address + landmark, items, exact total, payment PENDING, lat/lng and
- *     a clickable Google Maps link (plus the location pin via sendLocation);
+ *     full typed address, items, exact total, payment PENDING;
  *  3. the customer is taken to the PhonePe QR payment page to pay manually;
  *  4. the owner verifies the ACTUAL credited payment in PhonePe and approves
  *     it in the admin panel — NOTHING on this page can ever mark an order
@@ -56,6 +55,8 @@ import LocationPicker from '@/components/checkout/LocationPicker'
  */
 
 type PayFlowState = 'idle' | 'creating_order'
+
+const UNAVAILABLE_MSG = 'Sorry, delivery is currently unavailable in this area.'
 
 export default function Checkout() {
   const navigate = useNavigate()
@@ -68,10 +69,12 @@ export default function Checkout() {
   const [address, setAddress] = useState<CheckoutAddress>({
     house: '',
     street: '',
+    area: '',
+    city: '',
+    state: '',
     landmark: '',
     pincode: '',
   })
-  const [pin, setPin] = useState<{ lat: number; lng: number } | null>(null)
   const [slotId, setSlotId] = useState('')
   const [errors, setErrors] = useState<FieldErrors>({})
 
@@ -88,8 +91,6 @@ export default function Checkout() {
   const quoteServable = quote?.servable === true
   /** display-only fee from the verified quote (server recomputes at order time) */
   const displayFee = quoteServable && quote?.delivery_fee != null ? quote.delivery_fee : null
-  const displayDistance =
-    quoteServable && quote?.distance_km != null ? quote.distance_km : null
   const displayTotal = subtotal + (displayFee ?? 0)
 
   if (!canCheckout) {
@@ -113,12 +114,15 @@ export default function Checkout() {
   }
 
   const setField = <K extends keyof FieldErrors>(key: K, value: string) => {
-    if (key === 'pin' || key === 'slot') return
+    if (key === 'slot') return
     setErrors((e) => ({ ...e, [key]: undefined }))
     if (key === 'name') setName(value)
     if (key === 'phone') setPhone(value)
     if (key === 'house') setAddress((a) => ({ ...a, house: value }))
     if (key === 'street') setAddress((a) => ({ ...a, street: value }))
+    if (key === 'area') setAddress((a) => ({ ...a, area: value }))
+    if (key === 'city') setAddress((a) => ({ ...a, city: value }))
+    if (key === 'state') setAddress((a) => ({ ...a, state: value }))
     if (key === 'landmark') setAddress((a) => ({ ...a, landmark: value }))
     if (key === 'pincode') setAddress((a) => ({ ...a, pincode: value }))
   }
@@ -129,38 +133,31 @@ export default function Checkout() {
       phone: validatePhone(phone),
       house: validateHouse(address.house),
       street: validateStreet(address.street),
+      area: validateArea(address.area),
+      city: validateCity(address.city),
+      state: validateState(address.state),
       landmark: validateLandmark(address.landmark),
       pincode: validatePincode(address.pincode),
-      pin: validatePin(pin),
       slot: validateSlotId(slotId),
     }
     setErrors(next)
     return next
   }
 
-  // ---- delivery verification -------------------------------------------
+  // ---- delivery charge check (pincode → admin-configured fee) ----------
   const runQuote = async () => {
     setQuote(null)
     setQuoteError(null)
-    const fieldErrors: FieldErrors = {
-      house: validateHouse(address.house),
-      street: validateStreet(address.street),
-      landmark: validateLandmark(address.landmark),
-      pincode: validatePincode(address.pincode),
-      pin: validatePin(pin),
-    }
-    setErrors((e) => ({ ...e, ...fieldErrors }))
-    if (Object.values(fieldErrors).some(Boolean)) return
+    const pincodeError = validatePincode(address.pincode)
+    setErrors((e) => ({ ...e, pincode: pincodeError }))
+    if (pincodeError) return
 
     setQuoteLoading(true)
     try {
-      const result = await quoteDelivery({
-        pin: pin ?? undefined,
-        address: pin ? undefined : trimAddress(address),
-      })
+      const result = await quoteDelivery({ pincode: address.pincode.trim() })
       if (!backendReady) {
         setQuoteError(
-          'Live delivery verification needs the connected backend (Supabase credentials + deployed edge functions). The rest of the checkout UI is fully functional in preview mode.',
+          'Live delivery charge check needs the connected backend (Supabase credentials + deployed edge functions). The rest of the checkout UI is fully functional in preview mode.',
         )
         return
       }
@@ -170,22 +167,18 @@ export default function Checkout() {
       }
       if (result.quote) {
         setQuote(result.quote)
-        if (result.quote.servable && result.quote.location) {
-          // snap the map pin to the server-geocoded point
-          setPin(result.quote.location)
-        }
       }
     } finally {
       setQuoteLoading(false)
     }
   }
 
-  // re-verify when the pin moves after a successful quote (distance changed)
-  const onPinChange = (next: { lat: number; lng: number }) => {
-    setPin(next)
-    setErrors((e) => ({ ...e, pin: undefined }))
-    if (quote) {
-      setQuote(null) // stale — customer must re-verify
+  // a changed pincode invalidates any previous quote
+  const onPincodeChange = (value: string) => {
+    setField('pincode', value)
+    if (quote || quoteError) {
+      setQuote(null)
+      setQuoteError(null)
     }
   }
 
@@ -202,12 +195,12 @@ export default function Checkout() {
 
     if (!backendReady) {
       setOrderError(
-        'Preview mode: order placement requires the connected backend (Supabase credentials, deployed edge functions, shop origin configured).',
+        'Preview mode: order placement requires the connected backend (Supabase credentials and deployed edge functions).',
       )
       return
     }
     if (!quoteServable) {
-      setOrderError('Please verify delivery availability first (step 4).')
+      setOrderError('Please check delivery availability for your pincode first (step 3).')
       return
     }
     setFlowState('creating_order')
@@ -215,7 +208,6 @@ export default function Checkout() {
       customer_name: name.trim(),
       customer_phone: phone.replace(/\s|-/g, ''),
       address: trimAddress(address),
-      pin: pin!,
       delivery_slot_id: slotId,
       items: items.map((i) => ({ product_id: i.product.id, weight_g: i.weightG })),
     }
@@ -234,6 +226,9 @@ export default function Checkout() {
         addressText: [
           address.house,
           address.street,
+          address.area,
+          address.city,
+          address.state,
           address.landmark,
           address.pincode,
         ]
@@ -267,7 +262,7 @@ export default function Checkout() {
       {!backendReady && (
         <div className="bg-[#FFF4E2] border-[1.5px] border-[#F5D9A8] text-[#9A6203] rounded-kk-md p-3 text-xs font-semibold">
           Preview mode: the storefront is not connected to the Supabase backend yet.
-          You can fill and review the entire checkout; live delivery verification
+          You can fill and review the entire checkout; live delivery charge check
           and order placement activate once credentials are configured.
         </div>
       )}
@@ -302,7 +297,7 @@ export default function Checkout() {
         />
       </section>
 
-      {/* ---------- 2. delivery address ---------- */}
+      {/* ---------- 2. delivery address (typed — no map, no GPS) ---------- */}
       <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-4">
         <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
           <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
@@ -320,19 +315,47 @@ export default function Checkout() {
           maxLength={120}
         />
         <Field
-          label="Street / area / locality"
+          label="Building / street"
           value={address.street}
           onChange={(e) => setField('street', e.target.value)}
           error={errors.street}
-          placeholder="Street, area, locality"
+          placeholder="Street or building name"
           autoComplete="address-line2"
           maxLength={160}
         />
+        <Field
+          label="Area / locality"
+          value={address.area}
+          onChange={(e) => setField('area', e.target.value)}
+          error={errors.area}
+          placeholder="e.g. Narpoli, Vitthal Nagar"
+          maxLength={80}
+        />
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <Field
+            label="City"
+            value={address.city}
+            onChange={(e) => setField('city', e.target.value)}
+            error={errors.city}
+            placeholder="e.g. Bhiwandi"
+            autoComplete="address-level2"
+            maxLength={50}
+          />
+          <Field
+            label="State"
+            value={address.state}
+            onChange={(e) => setField('state', e.target.value)}
+            error={errors.state}
+            placeholder="e.g. Maharashtra"
+            autoComplete="address-level1"
+            maxLength={50}
+          />
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <Field
             label="Pincode"
             value={address.pincode}
-            onChange={(e) => setField('pincode', e.target.value)}
+            onChange={(e) => onPincodeChange(e.target.value)}
             error={errors.pincode}
             placeholder="6-digit pincode"
             inputMode="numeric"
@@ -340,7 +363,7 @@ export default function Checkout() {
             maxLength={6}
           />
           <Field
-            label="Area &amp; landmark"
+            label="Landmark"
             optional
             value={address.landmark}
             onChange={(e) => setField('landmark', e.target.value)}
@@ -351,30 +374,11 @@ export default function Checkout() {
         </div>
       </section>
 
-      {/* ---------- 3. delivery location (map pin) ---------- */}
+      {/* ---------- 3. delivery slot + pincode charge check ---------- */}
       <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-3">
         <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
           <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
             3
-          </span>
-          Pin Your <span className="text-kk-red">Exact Location</span>
-          <span className="text-kk-red text-sm" aria-hidden="true">
-            *
-          </span>
-        </h2>
-        <LocationPicker value={pin} onChange={onPinChange} />
-        {errors.pin && (
-          <p className="text-xs font-semibold text-kk-red" role="alert">
-            {errors.pin}
-          </p>
-        )}
-      </section>
-
-      {/* ---------- 4. delivery slot ---------- */}
-      <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-3">
-        <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
-          <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
-            4
           </span>
           Delivery <span className="text-kk-red">Slot</span>
           <span className="text-[10.5px] font-semibold text-kk-muted">same-day</span>
@@ -441,13 +445,8 @@ export default function Checkout() {
             disabled={quoteLoading}
             className="btn-secondary w-full"
           >
-            {quoteLoading ? 'Checking delivery…' : 'Check delivery availability'}
+            {quoteLoading ? 'Checking delivery…' : 'Check delivery charge for my pincode'}
           </button>
-          {quoteLoading && (
-            <p className="mt-2 text-xs text-kk-muted text-center" aria-live="polite">
-              Measuring actual driving distance from our shop…
-            </p>
-          )}
           {quoteError && (
             <p className="mt-2 text-sm text-kk-red font-semibold" role="alert">
               {quoteError}
@@ -456,32 +455,24 @@ export default function Checkout() {
           {quote && !quoteError && quoteServable && (
             <div className="mt-3 rounded-kk-md bg-[#F0FAF3] border-[1.5px] border-[#CDEBD8] p-3" role="status">
               <p className="text-sm font-bold text-kk-green-deep">
-                We deliver to you — {quote.distance_km} km, {formatMoney(quote.delivery_fee ?? 0)} delivery
+                We deliver to your area{quote.area_name ? ` (${quote.area_name})` : ''} —{' '}
+                {formatMoney(quote.delivery_fee ?? 0)} delivery charge
               </p>
-              {quote.formatted_address && (
-                <p className="mt-1 text-xs text-kk-green-deep/80">{quote.formatted_address}</p>
-              )}
             </div>
           )}
           {quote && !quoteError && !quoteServable && (
             <div className="mt-3 rounded-kk-md bg-kk-pink-soft border-[1.5px] border-kk-pink p-3" role="alert">
-              <p className="text-sm font-bold text-kk-red-deep">
-                {quote.reason === 'out_of_radius'
-                  ? 'Sorry — this location is beyond our 30 km delivery range.'
-                  : quote.reason === 'geocode_failed'
-                    ? 'Sorry — we could not verify that location. Please pick the pin on the map.'
-                    : 'Sorry — no delivery route was found to that location.'}
-              </p>
+              <p className="text-sm font-bold text-kk-red-deep">{UNAVAILABLE_MSG}</p>
             </div>
           )}
         </div>
       </section>
 
-      {/* ---------- 5. order summary ---------- */}
+      {/* ---------- 4. order summary ---------- */}
       <section className="bg-white border-[1.5px] border-kk-line rounded-kk-lg shadow-kk-sm p-4 flex flex-col gap-3">
         <h2 className="font-display font-bold text-[14.5px] text-kk-ink flex items-center gap-2">
           <span className="h-6 w-6 rounded-full bg-kk-pink-soft border-[1.5px] border-kk-pink text-kk-red-deep text-[11px] font-extrabold inline-flex items-center justify-center font-display">
-            5
+            4
           </span>
           Order <span className="text-kk-red">Summary</span>
         </h2>
@@ -502,15 +493,13 @@ export default function Checkout() {
         </div>
         <div className="flex flex-col gap-1.5 border-t border-kk-line pt-3 text-sm">
           <div className="flex justify-between text-kk-ink-2 font-medium">
-            <span>Subtotal ({formatWeight(totalWeightG)})</span>
+            <span>Product subtotal ({formatWeight(totalWeightG)})</span>
             <span className="tabular-nums">{formatMoneyCompact(subtotal)}</span>
           </div>
           <div className="flex justify-between text-kk-ink-2 font-medium">
-            <span>
-              Delivery {displayDistance != null ? `(${displayDistance} km)` : ''}
-            </span>
+            <span>Delivery charge</span>
             <span className="tabular-nums">
-              {displayFee != null ? formatMoney(displayFee) : '— verify address above'}
+              {displayFee != null ? formatMoney(displayFee) : '— check your pincode above'}
             </span>
           </div>
           <div className="flex justify-between font-display font-bold text-kk-ink text-base pt-1">
@@ -519,8 +508,9 @@ export default function Checkout() {
           </div>
         </div>
         <p className="text-xs text-kk-muted">
-          The delivery fee is confirmed server-side from actual driving distance
-          (₹8/km) when you place the order — this display is for your reference only.
+          The delivery charge is confirmed server-side from our admin-configured
+          rate for your pincode when you place the order — this display is for
+          your reference only.
         </p>
       </section>
 
@@ -560,7 +550,7 @@ export default function Checkout() {
       </button>
       <p className="text-[10.5px] text-kk-muted text-center leading-[1.6] px-2">
         On submit, your order is <b className="text-kk-red-deep">saved instantly</b> and the
-        complete details with your map location are sent to the store owner — no need to send
+        complete details with your address are sent to the store owner — no need to send
         anything again. After you place the order, you will go to the payment page to scan our
         PhonePe QR and pay the exact amount. Your order is confirmed only after
         we verify the payment — nothing is charged automatically.

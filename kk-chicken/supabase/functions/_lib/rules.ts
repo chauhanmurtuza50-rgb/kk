@@ -16,15 +16,8 @@ export const MAX_PER_PRODUCT_G = 30000
 export const MAX_CART_G = 30000
 
 // ---------------------------------------------------------------------------
-// Delivery business rules (owner-confirmed, stored in store_settings as data;
-// these constants are the fallback/validation bounds)
+// Delivery business rules (owner-confirmed)
 // ---------------------------------------------------------------------------
-export const DELIVERY_FEE_PER_KM = 8
-export const MAX_DELIVERY_KM = 30
-/** cache TTL for successful quotes */
-export const QUOTE_OK_TTL_MINUTES = 30
-/** cache TTL for failed quotes (Google cost control, shorter) */
-export const QUOTE_FAIL_TTL_MINUTES = 5
 /** best-effort per-IP rate limit (quote endpoint) */
 export const QUOTE_RATE_LIMIT = 12
 export const QUOTE_RATE_WINDOW_MS = 60_000
@@ -119,52 +112,48 @@ export function validateAndPriceItems(
   return { items: validated, subtotal: Math.round(subtotal * 100) / 100 }
 }
 
-/** ₹ per actual driving km, rounded to the nearest rupee (6.5 km → ₹52, 7.3 km → ₹58) */
-export function deliveryFeeForDistance(distanceKm: number, ratePerKm = DELIVERY_FEE_PER_KM): number {
-  return Math.round(distanceKm * ratePerKm)
-}
-
-/** > 30 KM actual driving distance is rejected (FINAL rule) */
-export function isWithinRadius(distanceKm: number, maxKm = MAX_DELIVERY_KM): boolean {
-  return distanceKm <= maxKm
-}
-
 // ---------------------------------------------------------------------------
-// Quote cache key (delivery_quotes.quote_key, §3.7):
-//   pin mode:    "pin:<lat>,<lng>" on a ~11 m grid (4 decimal places)
-//   address mode: sha256 of the normalized address string
+// Area/pincode delivery (owner product decision: Maps-based verification is
+// REPLACED by admin-configured per-pincode delivery charges).
 // ---------------------------------------------------------------------------
-export function pinQuoteKey(lat: number, lng: number): string {
-  return `pin:${lat.toFixed(4)},${lng.toFixed(4)}`
+export interface AreaRow {
+  id: string
+  area_name: string
+  pincode: string | null
+  is_active: boolean
+  delivery_charge: number | string | null
 }
 
-export function normalizeAddressParts(parts: {
-  house: string
-  street: string
-  landmark?: string
-  pincode: string
-}): string {
-  return [parts.house, parts.street, parts.landmark ?? '', parts.pincode]
-    .map((p) => (p ?? '').toLowerCase().replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
-    .join('|')
+export const PINCODE_REGEX = /^\d{6}$/
+
+/** Normalize + format-check a customer-entered pincode. */
+export function normalizePincode(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const pin = raw.trim()
+  return PINCODE_REGEX.test(pin) ? pin : null
 }
 
-export async function sha256Hex(input: string): Promise<string> {
-  const data = new TextEncoder().encode(input)
-  const digest = await crypto.subtle.digest('SHA-256', data)
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-}
-
-export async function addressQuoteKey(parts: {
-  house: string
-  street: string
-  landmark?: string
-  pincode: string
-}): Promise<string> {
-  return `addr:${await sha256Hex(normalizeAddressParts(parts))}`
+/**
+ * Authoritative area selection for a customer pincode (server-side ONLY):
+ *  - pincode must be a valid 6-digit string;
+ *  - the area row must be ACTIVE and have a non-null, non-negative charge
+ *    (NULL charge = owner has not priced it yet → not orderable).
+ * Returns null when the pincode is unsupported/disabled — the caller then
+ * refuses the order/quote. Never trusts a frontend-supplied fee.
+ */
+export function selectDeliveryArea(rows: AreaRow[], pincodeRaw: string): AreaRow | null {
+  const pin = normalizePincode(pincodeRaw)
+  if (!pin) return null
+  return (
+    rows.find(
+      (r) =>
+        r.is_active === true &&
+        r.pincode === pin &&
+        r.delivery_charge !== null &&
+        Number.isFinite(Number(r.delivery_charge)) &&
+        Number(r.delivery_charge) >= 0,
+    ) ?? null
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -172,16 +161,20 @@ export async function addressQuoteKey(parts: {
 // ---------------------------------------------------------------------------
 const NAME_REGEX = /^[a-zA-Z][a-zA-Z .'-]{1,59}$/
 const PHONE_REGEX = /^[6-9]\d{9}$/
-const PINCODE_REGEX = /^\d{6}$/
+const AREA_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9 .,&()\/-]{1,79}$/
+const CITY_REGEX = /^[a-zA-Z][a-zA-Z .'-]{1,49}$/
+const STATE_REGEX = /^[a-zA-Z][a-zA-Z .'-]{1,49}$/
 
 export interface CustomerInput {
   customer_name: string
   customer_phone: string
   house: string
   street: string
+  area: string
+  city: string
+  state: string
   landmark: string
   pincode: string
-  pin: { lat: number; lng: number }
   delivery_slot_id: string
 }
 
@@ -206,23 +199,17 @@ export function validateCustomerInput(
   const landmark = typeof b.landmark === 'string' ? b.landmark.trim() : ''
   if (landmark.length > 100) return { error: 'invalid_input: landmark' }
 
+  const area = typeof b.area === 'string' ? b.area.trim() : ''
+  if (!AREA_REGEX.test(area)) return { error: 'invalid_input: area' }
+
+  const city = typeof b.city === 'string' ? b.city.trim() : ''
+  if (!CITY_REGEX.test(city)) return { error: 'invalid_input: city' }
+
+  const state = typeof b.state === 'string' ? b.state.trim() : ''
+  if (!STATE_REGEX.test(state)) return { error: 'invalid_input: state' }
+
   const pincode = typeof b.pincode === 'string' ? b.pincode.trim() : ''
   if (!PINCODE_REGEX.test(pincode)) return { error: 'invalid_input: pincode' }
-
-  const pin = b.pin as { lat: number; lng: number } | undefined
-  if (
-    !pin ||
-    typeof pin.lat !== 'number' ||
-    typeof pin.lng !== 'number' ||
-    !Number.isFinite(pin.lat) ||
-    !Number.isFinite(pin.lng) ||
-    pin.lat < 6 ||
-    pin.lat > 36 ||
-    pin.lng < 67 ||
-    pin.lng > 98
-  ) {
-    return { error: 'invalid_input: pin' }
-  }
 
   const slot = typeof b.delivery_slot_id === 'string' ? b.delivery_slot_id : ''
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(slot)) {
@@ -235,9 +222,11 @@ export function validateCustomerInput(
       customer_phone: phone,
       house,
       street,
+      area,
+      city,
+      state,
       landmark,
       pincode,
-      pin: { lat: pin.lat, lng: pin.lng },
       delivery_slot_id: slot,
     },
   }
@@ -270,24 +259,28 @@ export function todayIst(now = new Date()): string {
 }
 
 /**
- * One-string delivery address persisted with the order: typed parts plus the
- * Google-resolved formatted address (audit display only — routing uses the
- * pin coordinates).
+ * One-string delivery address persisted with the order: the customer's
+ * complete typed address (house, street, area, city, state, landmark,
+ * pincode). No geocoding — what the customer typed is what is stored.
  */
 export function composeDeliveryAddressSafe(parts: {
   house: string
   street: string
+  area: string
+  city: string
+  state: string
   landmark: string
   pincode: string
-  formatted: string | null
 }): string {
-  const typed = [
+  return [
     parts.house,
     parts.street,
+    parts.area ? `Area: ${parts.area}` : '',
+    parts.city,
+    parts.state,
     parts.landmark ? `Landmark: ${parts.landmark}` : '',
     `PIN ${parts.pincode}`,
   ]
     .filter(Boolean)
     .join(', ')
-  return parts.formatted ? `${typed} (${parts.formatted})` : typed
 }

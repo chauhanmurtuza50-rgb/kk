@@ -335,15 +335,53 @@ export function validateDeliveryRadius(raw: string): DeliveryRadiusValidation {
 }
 
 // ---------------------------------------------------------------------------
-// Delivery-area validation (M6 §6 — supported safely: display-only examples,
-// NOT a whitelist; eligibility always comes from the live Google check).
+// Delivery-area validation (PINCODE FLOW — areas ARE the coverage whitelist:
+// an order is servable only when an ACTIVE area matches the customer pincode
+// and the owner has configured its delivery_charge).
 // ---------------------------------------------------------------------------
 
 export const MAX_AREA_NAME_LENGTH = 80
 
-export function validateAreaInput(nameRaw: string, pincodeRaw: string): {
+/**
+ * Parse & validate the admin-configured delivery charge (INR) for an area.
+ * Same numeric rules as validateDeliveryFeeRate (0 allowed = free delivery,
+ * max ₹500, at most 2 decimals) — the value is stored in
+ * delivery_areas.delivery_charge and applied server-side at order time.
+ */
+export function validateAreaCharge(raw: string): DeliveryFeeRateValidation {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    return { ok: false, value: null, error: 'Enter the delivery charge in ₹ (0 for free delivery).' }
+  }
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    return { ok: false, value: null, error: 'Use digits only, e.g. 40 or 49.50.' }
+  }
+  const value = Number(trimmed)
+  if (!Number.isFinite(value)) return { ok: false, value: null, error: 'Enter a valid number.' }
+  if (value < MIN_DELIVERY_FEE_PER_KM) {
+    return { ok: false, value: null, error: 'The charge cannot be negative.' }
+  }
+  if (value > MAX_DELIVERY_FEE_PER_KM) {
+    return {
+      ok: false,
+      value: null,
+      error: `Charge cannot exceed ₹${MAX_DELIVERY_FEE_PER_KM}.`,
+    }
+  }
+  const decimals = trimmed.includes('.') ? trimmed.split('.')[1] : ''
+  if (decimals.length > 2) {
+    return { ok: false, value: null, error: 'Use at most 2 decimal places.' }
+  }
+  return { ok: true, value: Math.round(value * 100) / 100, error: null }
+}
+
+export function validateAreaInput(
+  nameRaw: string,
+  pincodeRaw: string,
+  chargeRaw: string,
+): {
   ok: boolean
-  value: { area_name: string; pincode: string | null } | null
+  value: { area_name: string; pincode: string; delivery_charge: number } | null
   error: string | null
 } {
   const area_name = nameRaw.trim()
@@ -352,8 +390,12 @@ export function validateAreaInput(nameRaw: string, pincodeRaw: string): {
     return { ok: false, value: null, error: `Area name must be at most ${MAX_AREA_NAME_LENGTH} characters.` }
   }
   const pincode = pincodeRaw.trim()
-  if (pincode && !/^\d{6}$/.test(pincode)) {
-    return { ok: false, value: null, error: 'Pincode must be exactly 6 digits (or leave it empty).' }
+  if (!/^\d{6}$/.test(pincode)) {
+    return { ok: false, value: null, error: 'Enter the 6-digit pincode this area covers.' }
   }
-  return { ok: true, value: { area_name, pincode: pincode || null }, error: null }
+  const charge = validateAreaCharge(chargeRaw)
+  if (!charge.ok || charge.value === null) {
+    return { ok: false, value: null, error: charge.error }
+  }
+  return { ok: true, value: { area_name, pincode, delivery_charge: charge.value }, error: null }
 }

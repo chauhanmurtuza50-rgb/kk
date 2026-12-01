@@ -54,17 +54,11 @@ export async function quoteDelivery(req: QuoteDeliveryRequest): Promise<QuoteRes
 
 function friendlyQuoteError(raw: string | undefined): string {
   const msg = raw ?? ''
-  if (msg.includes('shop_origin_unset')) {
-    return 'Delivery verification is not ready yet — the shop origin still has to be configured. Please try again later.'
+  if (msg.includes('area_unavailable')) {
+    return 'Sorry, delivery is currently unavailable in this area.'
   }
   if (msg.includes('rate_limited')) {
     return 'Too many verification attempts — please wait a minute and try again.'
-  }
-  if (msg.includes('geocode_failed')) {
-    return 'We could not recognise that location — please pick the pin on the map.'
-  }
-  if (msg.includes('route_not_found')) {
-    return 'No driving route was found to that location — please adjust the pin or address.'
   }
   return 'Delivery check failed — please check your connection and try again.'
 }
@@ -89,11 +83,8 @@ export async function createOrder(req: CreateOrderRequest): Promise<CreateOrderR
 
 function friendlyOrderError(raw: string | undefined): string {
   const msg = raw ?? ''
-  if (msg.includes('out_of_radius')) {
-    return 'This address is beyond our 30 KM delivery range.'
-  }
-  if (msg.includes('geocode_failed') || msg.includes('route_not_found')) {
-    return 'We could not verify delivery to that location — please adjust the pin.'
+  if (msg.includes('area_unavailable')) {
+    return 'Sorry, delivery is currently unavailable in this area.'
   }
   if (msg.includes('slot_unavailable')) {
     return 'That delivery slot just filled up — please pick another slot.'

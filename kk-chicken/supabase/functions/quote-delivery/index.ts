@@ -1,21 +1,20 @@
 // supabase/functions/quote-delivery/index.ts
-// KK Chicken — M3: delivery availability check (guest, no account needed).
+// KK Chicken — delivery availability + charge check (guest, no account needed).
 //
-// Flow (§4.2, §4.3):
-//   1. best-effort per-IP rate limit (Google cost control)
-//   2. pin (preferred) or typed address
-//   3. Google Geocoding (validate/resolve the location)
-//   4. Google Routes API, DRIVE mode → ACTUAL driving distance
-//   5. ₹8 per actual road kilometre (rounded to nearest rupee), ≤ 30 KM
-//   6. result cached in delivery_quotes (failures too, shorter TTL)
+// PINCODE/AREA MODE (owner product decision — Maps-based verification removed):
+//   1. best-effort per-IP rate limit (prevents pincode enumeration)
+//   2. validate the 6-digit pincode format
+//   3. look up the admin-configured delivery_areas row for that pincode:
+//      ACTIVE + delivery_charge NOT NULL → servable with that exact charge
+//      otherwise → area_unavailable (not orderable)
 //
-// Response NEVER contains shop coordinates or the API key (§4.1, §4.3).
-// This response is for DISPLAY ONLY — create-order re-runs the whole
-// resolution server-side and re-prices authoritatively (§7).
+// Response NEVER contains secrets or private shop data (§4.1, §4.3).
+// This response is for DISPLAY ONLY — create-order re-checks the area and
+// re-prices the order server-side (§7). The client never sends a fee back.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { clientIp, errorResponse, json, preflight, rateLimited } from '../_lib/http.ts'
-import { getStoreSettings, resolveDelivery } from '../_lib/google.ts'
+import { normalizePincode, selectDeliveryArea, type AreaRow } from '../_lib/rules.ts'
 
 Deno.serve(async (req: Request) => {
   const pre = preflight(req)
@@ -33,67 +32,43 @@ Deno.serve(async (req: Request) => {
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const apiKey = Deno.env.get('GOOGLE_MAPS_API_KEY') ?? ''
 
-    // service-role client (bypasses RLS for store_settings / delivery_quotes,
-    // both of which have NO anon policies — §4.1)
+    // service-role client (delivery_areas has anon read for active rows, but
+    // the authoritative lookup keeps the established service-role pattern)
     const admin = createClient(supabaseUrl, serviceKey)
 
-    const settings = await getStoreSettings(admin)
-    if (!settings) return errorResponse('settings_unavailable', 503)
+    const pincodeRaw = (body as { pincode?: unknown }).pincode
+    const pincode = normalizePincode(pincodeRaw)
+    if (!pincode) return errorResponse('invalid_input', 400)
 
-    const b = body as { pin?: { lat: number; lng: number }; address?: Record<string, string> }
+    const { data: rows, error: dbError } = await admin
+      .from('delivery_areas')
+      .select('id, area_name, pincode, is_active, delivery_charge')
+      .eq('pincode', pincode)
 
-    // basic shape checks before touching Google
-    const hasPin =
-      b.pin &&
-      typeof b.pin.lat === 'number' &&
-      typeof b.pin.lng === 'number' &&
-      Number.isFinite(b.pin.lat) &&
-      Number.isFinite(b.pin.lng) &&
-      b.pin.lat >= 6 &&
-      b.pin.lat <= 36 &&
-      b.pin.lng >= 67 &&
-      b.pin.lng <= 98
-    const addr = b.address
-    const hasAddress =
-      addr &&
-      typeof addr.house === 'string' &&
-      typeof addr.street === 'string' &&
-      typeof addr.pincode === 'string'
-    if (!hasPin && !hasAddress) return errorResponse('invalid_input', 400)
+    if (dbError) return errorResponse('quote_failed', 500)
 
-    let resolution
-    try {
-      resolution = await resolveDelivery(admin, apiKey, settings, {
-        pin: hasPin ? b.pin : undefined,
-        address: hasAddress
-          ? {
-              house: String(addr.house),
-              street: String(addr.street),
-              landmark: String(addr.landmark ?? ''),
-              pincode: String(addr.pincode),
-            }
-          : undefined,
+    const area = selectDeliveryArea((rows ?? []) as AreaRow[], pincode)
+    if (!area) {
+      // unsupported pincode, disabled area, or charge not configured yet
+      return json({
+        ok: true,
+        servable: false,
+        reason: 'area_unavailable',
+        delivery_fee: null,
+        area_name: null,
+        area_id: null,
+        pincode,
       })
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (msg === 'shop_origin_unset') return errorResponse('shop_origin_unset', 503)
-      if (msg === 'no_api_key') return errorResponse('google_not_configured', 503)
-      return errorResponse('quote_failed', 500)
     }
 
     return json({
-      ok: resolution.status === 'ok',
-      servable: resolution.status === 'ok',
-      reason: resolution.status === 'ok' ? undefined : resolution.status,
-      distance_km: resolution.distance_km,
-      delivery_fee: resolution.delivery_fee,
-      location:
-        resolution.lat !== null && resolution.lng !== null
-          ? { lat: resolution.lat, lng: resolution.lng }
-          : null,
-      formatted_address: resolution.formatted_address,
+      ok: true,
+      servable: true,
+      delivery_fee: Number(area.delivery_charge),
+      area_name: area.area_name,
+      area_id: area.id,
+      pincode,
     })
   } catch (_e) {
     return errorResponse('quote_failed', 500)

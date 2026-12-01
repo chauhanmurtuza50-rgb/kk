@@ -128,7 +128,8 @@ export default function OrderSuccess() {
         </div>
         <div className="flex items-center justify-between text-[11.5px] font-semibold text-kk-ink-2">
           <span>
-            Delivery ({receipt.delivery_distance_km} km) · {formatMoney(receipt.delivery_fee)}
+            Delivery{receipt.delivery_area_name ? ` (${receipt.delivery_area_name})` : ''} ·{' '}
+            {formatMoney(receipt.delivery_fee)}
           </span>
           <span className="text-kk-green-deep font-extrabold">
             {formatMoney(receipt.subtotal)} + fees

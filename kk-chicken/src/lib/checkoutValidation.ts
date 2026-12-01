@@ -1,8 +1,12 @@
 /**
  * M3 checkout validation — PURE functions (no React, no DOM, no fetch).
- * Shared shape with the server re-validation in
- * supabase/functions/_lib/validate.ts — the server NEVER trusts this file;
+ * Mirrored by the server re-validation in
+ * supabase/functions/_lib/rules.ts — the server NEVER trusts this file;
  * it re-implements every rule (§4.2, §7).
+ *
+ * PINCODE FLOW (owner product decision): no GPS, no map, no geocoding —
+ * the customer types the full address; the delivery charge comes from the
+ * admin-configured delivery_areas row for the pincode (server-side).
  */
 
 import { isValidIndianPhone, isValidPincode } from './validation'
@@ -12,19 +16,17 @@ import type { CheckoutAddress } from '@/types/domain'
 export const MIN_PER_PRODUCT_G = 1000
 export const MAX_PER_PRODUCT_G = 30000
 export const MAX_CART_G = 30000
-/** ₹ per actual driving kilometre */
-export const DELIVERY_FEE_PER_KM = 8
-/** maximum actual driving road distance */
-export const MAX_DELIVERY_KM = 30
 
 export interface FieldErrors {
   name?: string
   phone?: string
   house?: string
   street?: string
+  area?: string
+  city?: string
+  state?: string
   landmark?: string
   pincode?: string
-  pin?: string
   slot?: string
 }
 
@@ -72,29 +74,38 @@ export function validateLandmark(value: string): string | undefined {
   return undefined
 }
 
+/** Area / locality — required in the pincode flow (letters, digits, common punctuation) */
+export function validateArea(value: string): string | undefined {
+  const area = value.trim()
+  if (!area) return 'Area / locality is required.'
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9 .,&()\/-]{1,79}$/.test(area)) {
+    return 'Enter a valid area / locality (2 to 80 characters).'
+  }
+  return undefined
+}
+
+export function validateCity(value: string): string | undefined {
+  const city = value.trim()
+  if (!city) return 'City is required.'
+  if (!/^[a-zA-Z][a-zA-Z .'-]{1,49}$/.test(city)) {
+    return 'Enter a valid city name (2 to 50 characters).'
+  }
+  return undefined
+}
+
+export function validateState(value: string): string | undefined {
+  const state = value.trim()
+  if (!state) return 'State is required.'
+  if (!/^[a-zA-Z][a-zA-Z .'-]{1,49}$/.test(state)) {
+    return 'Enter a valid state name (2 to 50 characters).'
+  }
+  return undefined
+}
+
 export function validatePincode(value: string): string | undefined {
   const pin = value.trim()
   if (!pin) return 'Pincode is required.'
   if (!isValidPincode(pin)) return 'Enter a valid 6-digit pincode.'
-  return undefined
-}
-
-/** India bounding box — rejects pins dropped far outside the service country */
-export function isWithinIndia(lat: number, lng: number): boolean {
-  return lat >= 6 && lat <= 36 && lng >= 67 && lng <= 98
-}
-
-export function validatePin(
-  pin: { lat: number; lng: number } | null,
-): string | undefined {
-  if (!pin) return 'Choose your delivery location on the map.'
-  if (
-    !Number.isFinite(pin.lat) ||
-    !Number.isFinite(pin.lng) ||
-    !isWithinIndia(pin.lat, pin.lng)
-  ) {
-    return 'Delivery location is outside our service country — pick the pin on the map again.'
-  }
   return undefined
 }
 
@@ -107,27 +118,10 @@ export function trimAddress(a: CheckoutAddress): CheckoutAddress {
   return {
     house: a.house.trim(),
     street: a.street.trim(),
+    area: a.area.trim(),
+    city: a.city.trim(),
+    state: a.state.trim(),
     landmark: a.landmark.trim(),
     pincode: a.pincode.trim(),
   }
-}
-
-/**
- * Compose the one-string delivery address persisted with the order.
- * (Pure display/audit — routing uses the pin coordinates.)
- */
-export function composeDeliveryAddress(a: CheckoutAddress): string {
-  const parts = [a.house, a.street]
-  if (a.landmark) parts.push(`Landmark: ${a.landmark}`)
-  parts.push(`PIN ${a.pincode}`)
-  return parts.filter(Boolean).join(', ')
-}
-
-/**
- * Display-only fee estimate rule check (owner example):
- * 6.5 KM -> ₹52 and 7.3 KM -> ₹58 (round-half-up to the nearest rupee).
- * The client NEVER SENDS this number — the server recomputes it (§7).
- */
-export function estimateDeliveryFee(distanceKm: number): number {
-  return Math.round(distanceKm * DELIVERY_FEE_PER_KM)
 }

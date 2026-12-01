@@ -1,9 +1,13 @@
-# KK Chicken — manual-only deploy of the quote-delivery Edge Function.
+# KK Chicken — manual-only deploy of the pincode-delivery Edge Functions.
+#
+# Deploys EXACTLY TWO functions needed by the pincode-based checkout:
+#   - quote-delivery (pincode → admin-configured delivery charge, display)
+#   - create-order   (authoritative area re-check + order creation)
 #
 # Safety rules (per owner):
 #   - Triggers ONLY via workflow_dispatch (never on push/PR/schedule).
-#   - Deploys ONLY "quote-delivery". No other functions, no migrations,
-#     no Supabase secrets, no RLS/auth/business settings are touched.
+#   - No other functions, no migrations, no Supabase secrets, no RLS/auth/
+#     business settings are touched by this workflow.
 #   - Access token comes from GitHub Secrets (SUPABASE_ACCESS_TOKEN) and is
 #     never printed — GitHub masks it, and this workflow never echoes it.
 name: Deploy quote-delivery (manual only)
@@ -37,3 +41,11 @@ jobs:
             exit 1
           fi
           supabase functions deploy quote-delivery --project-ref rrbhdaudfelqflynyrsn --yes
+
+      - name: Deploy ONLY create-order
+        working-directory: kk-chicken
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          supabase functions deploy create-order --project-ref rrbhdaudfelqflynyrsn --yes

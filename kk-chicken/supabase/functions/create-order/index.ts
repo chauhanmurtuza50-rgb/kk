@@ -6,8 +6,8 @@
 //   - re-validates the FINAL weight rules per product (1–30 KG each,
 //     250 g grid, combined ≤ 30 KG) against DB product rows
 //   - re-prices every line from `products.price_per_kg` (client sends NO prices)
-//   - RE-RUNS the delivery resolution (cache first, then Google) and charges
-//     the server-computed fee — client fees are ignored entirely
+//   - RE-CHECKS the delivery area by PINCODE and charges the ADMIN-CONFIGURED
+//     delivery_areas.delivery_charge — client fees are ignored entirely
 //   - validates the delivery slot (active + capacity for today, IST)
 //   - inserts order + order_items with the service role (RLS gives customers
 //     no direct write path — §4.1)
@@ -15,14 +15,11 @@
 //     (manual PhonePe QR flow; nothing is ever auto-marked paid)
 //   - Business workflow v4: AFTER the order + items persist, the owner's bot
 //     @KKChickenOrdersBot receives the complete order details via TELEGRAM
-//     (customer, address + landmark, items, exact total, payment PENDING,
-//     lat/lng, clickable Google Maps link, and the location pin via
-//     sendLocation). Failure-tolerant: a Telegram outage can never fail the
-//     saved order.
+//     (customer, full typed address, items, exact total, payment PENDING).
+//     Failure-tolerant: a Telegram outage can never fail the saved order.
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { clientIp, errorResponse, json, preflight, rateLimited } from '../_lib/http.ts'
-import { getStoreSettings, resolveDelivery } from '../_lib/google.ts'
 import { notifyOwnerNewOrderTelegram, type TelegramOrderData } from '../_lib/telegram.ts'
 import {
   composeDeliveryAddressSafe,
@@ -30,7 +27,9 @@ import {
   todayIst,
   validateAndPriceItems,
   validateCustomerInput,
+  selectDeliveryArea,
   type ProductRow,
+  type AreaRow,
 } from '../_lib/rules.ts'
 import { getTelegramConfig } from '../_lib/telegram.ts'
 
@@ -50,12 +49,15 @@ Deno.serve(async (req: Request) => {
 
     const supabaseUrl = Deno.env.get('SUPABASE_URL')!
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
-    const apiKey = Deno.env.get('GOOGLE_MAPS_API_KEY') ?? ''
     const admin = createClient(supabaseUrl, serviceKey)
 
     // ---- store settings (private) ----------------------------------------
-    const settings = await getStoreSettings(admin)
-    if (!settings) return errorResponse('settings_unavailable', 503)
+    const { data: settings, error: settingsError } = await admin
+      .from('store_settings')
+      .select('order_prefix, is_open')
+      .eq('id', 1)
+      .maybeSingle()
+    if (settingsError || !settings) return errorResponse('settings_unavailable', 503)
     if (!settings.is_open) return errorResponse('store_closed', 503)
 
     // ---- products + authoritative cart validation --------------------------
@@ -101,48 +103,39 @@ Deno.serve(async (req: Request) => {
       return errorResponse('slot_unavailable', 400)
     }
 
-    // ---- delivery: RE-RUN geocode + route server-side ----------------------
-    let resolution
-    try {
-      resolution = await resolveDelivery(admin, apiKey, settings, {
-        pin: input.pin,
-        address: {
-          house: input.house,
-          street: input.street,
-          landmark: input.landmark,
-          pincode: input.pincode,
-        },
-      })
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      if (msg === 'shop_origin_unset') return errorResponse('shop_origin_unset', 503)
-      if (msg === 'no_api_key') return errorResponse('google_not_configured', 503)
-      return errorResponse('quote_failed', 500)
+    // ---- delivery area: AUTHORITATIVE pincode re-check + admin charge -----
+    // The frontend-quoted fee is ignored; the charge always comes from the
+    // delivery_areas row matched by pincode at ORDER TIME. If the owner
+    // disabled the area or changed the charge in between, THIS value wins.
+    const { data: areaRows, error: areaError } = await admin
+      .from('delivery_areas')
+      .select('id, area_name, pincode, is_active, delivery_charge')
+      .eq('pincode', input.pincode)
+    if (areaError) return errorResponse('quote_failed', 500)
+    const area = selectDeliveryArea((areaRows ?? []) as AreaRow[], input.pincode)
+    if (!area) {
+      // unsupported pincode, disabled area, or charge not configured yet
+      return errorResponse('area_unavailable', 400)
     }
-    if (resolution.status !== 'ok' || resolution.delivery_fee === null || resolution.distance_km === null) {
-      // map the cache status onto a safe refusal
-      return errorResponse(
-        resolution.status === 'out_of_radius' ? 'out_of_radius' : resolution.status,
-        400,
-      )
-    }
+    const deliveryFee = Number(area.delivery_charge)
 
     // ---- money (server-computed ONLY) --------------------------------------
     const subtotal = priced.subtotal
-    const deliveryFee = resolution.delivery_fee
     const total = Math.round((subtotal + deliveryFee) * 100) / 100
 
     // ---- insert order (service role; customers have no write path) ---------
     const deliveryAddress = composeDeliveryAddressSafe({
       house: input.house,
       street: input.street,
+      area: input.area,
+      city: input.city,
+      state: input.state,
       landmark: input.landmark,
       pincode: input.pincode,
-      formatted: resolution.formatted_address,
     })
 
-    let orderNumber = generateOrderNumber(settings.order_prefix)
-    let order: Record<string, unknown> | null = null
+    let orderNumber = generateOrderNumber(settings.order_prefix as string)
+    let order: { id: string; order_number: string } | null = null
     // retry on the (rare) unique-collision of order_number
     for (let attempt = 0; attempt < 3 && !order; attempt++) {
       const { data, error } = await admin
@@ -152,12 +145,13 @@ Deno.serve(async (req: Request) => {
           customer_name: input.customer_name,
           customer_phone: input.customer_phone,
           delivery_address: deliveryAddress,
-          customer_lat: input.pin.lat,
-          customer_lng: input.pin.lng,
-          location_source: 'customer_pin',
+          customer_lat: null,
+          customer_lng: null,
+          location_source: 'pincode_area',
+          area_id: area.id,
           pincode: input.pincode,
-          delivery_distance_km: resolution.distance_km,
-          delivery_fee_source: 'google_routes',
+          delivery_distance_km: null,
+          delivery_fee_source: 'delivery_area',
           delivery_date: deliveryDate,
           delivery_slot_id: slot.id,
           subtotal,
@@ -169,7 +163,7 @@ Deno.serve(async (req: Request) => {
         .select('id, order_number')
         .single()
       if (!error && data) {
-        order = data
+        order = data as { id: string; order_number: string }
       } else if (error?.code === '23505') {
         orderNumber = generateOrderNumber(settings.order_prefix) // collision — retry
       } else {
@@ -226,17 +220,16 @@ Deno.serve(async (req: Request) => {
 
     // ---- owner TELEGRAM notification (failure-tolerant) ---------------------
     // The order + items are already persisted above — a Telegram outage can
-    // never lose the order. The message carries the complete details incl.
-    // the exact lat/lng and a clickable Google Maps link; the location pin is
-    // sent separately via sendLocation (best-effort).
+    // never lose the order. The message carries the complete typed address
+    // (no GPS pin exists in the pincode flow; the message omits it safely).
     const telegramData: TelegramOrderData = {
       order_number: order.order_number,
       customer_name: input.customer_name,
       customer_phone: input.customer_phone,
       delivery_address: deliveryAddress,
       landmark: input.landmark,
-      customer_lat: input.pin.lat,
-      customer_lng: input.pin.lng,
+      customer_lat: null,
+      customer_lng: null,
       subtotal,
       delivery_fee: deliveryFee,
       total,
@@ -250,7 +243,7 @@ Deno.serve(async (req: Request) => {
     const telegram = await notifyOwnerNewOrderTelegram(
       getTelegramConfig(Deno.env),
       telegramData,
-      { lat: input.pin.lat, lng: input.pin.lng },
+      null,
     )
     if (!telegram.sent) {
       console.error(
@@ -266,7 +259,7 @@ Deno.serve(async (req: Request) => {
       subtotal,
       delivery_fee: deliveryFee,
       total,
-      delivery_distance_km: resolution.distance_km,
+      delivery_area_name: area.area_name,
       delivery_date: deliveryDate,
       slot_label: slot.label,
       owner_notified: telegram.sent,

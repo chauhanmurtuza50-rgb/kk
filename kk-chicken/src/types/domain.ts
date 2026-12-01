@@ -34,6 +34,8 @@ export interface DeliveryArea {
   pincode: string | null
   is_active: boolean
   note: string | null
+  /** admin-configured INR charge; NULL = not priced yet → area not orderable */
+  delivery_charge: number | null
 }
 
 export interface DeliverySlot {
@@ -57,7 +59,7 @@ export type OrderStatus =
 
 export type PaymentStatus = 'unpaid' | 'paid' | 'failed' | 'refunded'
 
-export type LocationSource = 'customer_pin' | 'address_geocode'
+export type LocationSource = 'customer_pin' | 'address_geocode' | 'pincode_area'
 
 /** Response shape of the `quote-delivery` edge function (§4.2) — nothing more */
 export interface DeliveryQuote {
@@ -73,51 +75,47 @@ export interface DeliveryQuote {
  * authoritatively (§4.2).
  */
 
-/** Customer delivery address, per-order (no customer profile is created) */
+/**
+ * Customer delivery address, per-order (no customer profile is created).
+ * PINCODE FLOW: fully typed by the customer — no GPS, no map interaction.
+ */
 export interface CheckoutAddress {
   /** House / Building / Flat */
   house: string
-  /** Street / Area / Locality */
+  /** Building / Street */
   street: string
+  /** Area / Locality */
+  area: string
+  city: string
+  state: string
   /** Landmark (optional) */
   landmark: string
   pincode: string
 }
 
 export interface QuoteDeliveryRequest {
-  /** preferred: exact pin chosen on the map */
-  pin?: { lat: number; lng: number }
-  /** fallback: geocode the typed address (server-side Google Geocoding) */
-  address?: CheckoutAddress
+  /** the customer's 6-digit pincode — coverage + charge come from delivery_areas */
+  pincode: string
 }
 
 export interface QuoteDeliveryResponse {
   ok: boolean
   /** false = backend reported a hard failure (see reason) */
   servable: boolean
-  reason?:
-    | 'geocode_failed'
-    | 'route_not_found'
-    | 'out_of_radius'
-    | 'shop_origin_unset'
-    | 'rate_limited'
-    | 'invalid_input'
-  /** null unless servable — client displays, never sends back */
-  distance_km: number | null
+  reason?: 'area_unavailable' | 'rate_limited' | 'invalid_input' | 'quote_failed'
   /** null unless servable — client displays, never sends back */
   delivery_fee: number | null
-  /** geocoded destination point (the CUSTOMER's location, safe to display) */
-  location: { lat: number; lng: number } | null
-  /** human-readable address the server resolved, for confirmation UI */
-  formatted_address: string | null
+  /** admin-configured area that covers this pincode (display only) */
+  area_name: string | null
+  area_id: string | null
+  /** normalized pincode echoed back */
+  pincode: string
 }
 
 export interface CreateOrderRequest {
   customer_name: string
   customer_phone: string
   address: CheckoutAddress
-  /** pin chosen on the map — REQUIRED */
-  pin: { lat: number; lng: number }
   delivery_slot_id: string
   /** only product ids + weights; NO prices, NO fees (server re-computes) */
   items: { product_id: string; weight_g: number }[]
@@ -129,7 +127,10 @@ export interface OrderReceipt {
   subtotal: number
   delivery_fee: number
   total: number
-  delivery_distance_km: number
+  /** admin-configured area that covers the order pincode (pincode flow) */
+  delivery_area_name?: string
+  /** legacy Google-flow distance (null for pincode-flow orders) */
+  delivery_distance_km: number | null
   delivery_date: string
   slot_label: string
   /** true when the create-order Telegram owner notification succeeded */
